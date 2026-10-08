@@ -26,6 +26,40 @@ class ProductVariantAttributeWriteService
         return $this->context($variant)['fingerprint'];
     }
 
+    /** Server-only descriptive preparation; raw values and supplied models stay unchanged. */
+    public function prepareFields(ProductVariant $variant): array
+    {
+        $context = $this->context($variant);
+        $fields = [];
+        foreach ($context['definitions'] as $definition) {
+            $hasValueRow = $context['stored']->has($definition->id);
+            $raw = $hasValueRow ? $context['stored']->get($definition->id)->value : null;
+            $state = 'absent';
+            if ($hasValueRow) {
+                try {
+                    $this->validation->validateDirectValue($definition, $raw);
+                    $state = 'valid';
+                } catch (ValidationException) {
+                    // context() already validated configuration; only the stored value is invalid.
+                    $state = 'invalid';
+                }
+            }
+            $fields[] = [
+                'code' => $definition->code,
+                'label' => $definition->label,
+                'level' => $definition->level,
+                'input_type' => $definition->input_type,
+                'options' => $definition->options,
+                'is_required' => $definition->is_required,
+                'has_value_row' => $hasValueRow,
+                'raw_value' => $raw,
+                'validation_state' => $state,
+            ];
+        }
+
+        return ['fingerprint' => $context['fingerprint'], 'fields' => $fields];
+    }
+
     /** Does not save, refresh or mutate the supplied owner, its parent or their relations. */
     public function save(ProductVariant $variant, array $values, string $prepared): void
     {

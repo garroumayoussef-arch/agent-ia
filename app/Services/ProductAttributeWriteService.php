@@ -27,6 +27,40 @@ class ProductAttributeWriteService
         return $this->context($product)['fingerprint'];
     }
 
+    /** Server-only descriptive preparation; raw values and supplied models stay unchanged. */
+    public function prepareFields(Product $product): array
+    {
+        $context = $this->context($product);
+        $fields = [];
+        foreach ($context['definitions'] as $definition) {
+            $hasValueRow = $context['stored']->has($definition->id);
+            $raw = $hasValueRow ? $context['stored']->get($definition->id)->value : null;
+            $state = 'absent';
+            if ($hasValueRow) {
+                try {
+                    $this->validateValue($definition, $raw);
+                    $state = 'valid';
+                } catch (ValidationException) {
+                    // context() already validated configuration; only the stored value is invalid.
+                    $state = 'invalid';
+                }
+            }
+            $fields[] = [
+                'code' => $definition->code,
+                'label' => $definition->label,
+                'level' => $definition->level,
+                'input_type' => $definition->input_type,
+                'options' => $definition->options,
+                'is_required' => $definition->is_required,
+                'has_value_row' => $hasValueRow,
+                'raw_value' => $raw,
+                'validation_state' => $state,
+            ];
+        }
+
+        return ['fingerprint' => $context['fingerprint'], 'fields' => $fields];
+    }
+
     /** Persist the supplied Product and direct values on its own connection. */
     public function save(Product $product, array $values, string $prepared): Product
     {
@@ -167,6 +201,7 @@ class ProductAttributeWriteService
         }
         $associations = CategoryAttributeDefinition::query()->whereIn('category_id', array_keys($path))
             ->whereIn('attribute_definition_id', $all->modelKeys())->orderBy('id')->get();
+        $stored = $this->stored($product);
         $snapshot = [
             'owner' => [$product->exists, $product->getKey(), $persisted?->getAttributes()],
             'context' => [$activity, (int) $categoryId, array_values($path)],
@@ -174,10 +209,11 @@ class ProductAttributeWriteService
             'definitions' => $all->map(fn ($d) => $d->getAttributes())->all(),
             'associations' => $associations->map(fn ($a) => $a->getAttributes())->all(),
             // Avoid overwriting another writer's values from an old preparation.
-            'values' => $this->stored($product)->map(fn ($v) => $v->getAttributes())->all(),
+            'values' => $stored->map(fn ($v) => $v->getAttributes())->all(),
         ];
 
-        return ['definitions' => $definitions, 'fingerprint' => hash('sha256', serialize($snapshot))];
+        return ['definitions' => $definitions, 'stored' => $stored,
+            'fingerprint' => hash('sha256', serialize($snapshot))];
     }
 
     private function stored(Product $product): \Illuminate\Database\Eloquent\Collection
