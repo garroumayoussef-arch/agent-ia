@@ -22,6 +22,8 @@ class ProductForm
         return $schema
             ->components(fn (Schema $schema): array => [
 
+                ...(ProductAttributeReadOnlySection::components($schema)),
+
                 ...($schema->getOperation() === 'create' ? [
                     Select::make('activity')
                         ->label('Activité')
