@@ -6,6 +6,8 @@ use App\Http\Controllers\InvoicePdfController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PurchaseOrderItemReturnPdfController;
 use App\Http\Controllers\VtcRideReceiptController;
+use App\Http\Controllers\VtcQuotationController;
+use App\Http\Controllers\VtcInvoiceController;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -24,6 +26,10 @@ Route::get('/dashboard', function () {
 })->middleware(['auth', 'verified'])->name('dashboard');
 
 Route::middleware('auth')->group(function () {
+    Route::get('/vtc-invoices/{invoice}/pdf', [VtcInvoiceController::class, 'show'])->name('vtc-invoices.pdf');
+    Route::get('/vtc-quotations/{quotation}/invoice-preview', [VtcInvoiceController::class, 'preview'])->name('vtc-invoices.preview');
+    Route::get('/vtc-quotations/{quotation}/pdf', [VtcQuotationController::class, 'show'])->name('vtc-quotations.pdf');
+    Route::get('/vtc-rides/{vtcRide}/quotation-preview', [VtcQuotationController::class, 'preview'])->name('vtc-quotations.preview');
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');

@@ -24,10 +24,24 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class VtcRide extends Model
 {
+    public function customerContact(): array
+    {
+        $customer = $this->customer;
+        return [
+            'name' => $this->customer_name ?: $customer?->name,
+            'address' => $this->customer_address ?: $customer?->address,
+            'city' => $this->customer_city ?: $customer?->city,
+            'country' => $this->customer_country ?: $customer?->country,
+            'phone' => $this->customer_phone ?: $customer?->phone,
+            'email' => $this->customer_email ?: $customer?->email,
+        ];
+    }
+
     protected $guarded = [];
 
     protected $casts = [
         'performed_at' => 'datetime',
+        'demo_route' => 'array',
         'confirmed_at' => 'datetime',
         'price_ht' => 'decimal:2',
         'discount_amount' => 'decimal:2',
@@ -99,6 +113,15 @@ class VtcRide extends Model
         static::saving(function (VtcRide $ride) {
             if (! in_array($ride->status, [null, self::STATUS_DRAFT], true)) {
                 return;
+            }
+
+            if ($ride->exists && $ride->getOriginal('demo_route') && $ride->isDirty(['pickup_address', 'destination', 'performed_at'])) {
+                $ride->demo_route = null;
+                $ride->price_ht = null;
+            }
+
+            if ($ride->exists && $ride->isDirty(['pickup_address', 'destination'])) {
+                $ride->road_distance_m = null;
             }
 
             $taxRate = $ride->resolveTaxRate();

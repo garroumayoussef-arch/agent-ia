@@ -24,7 +24,7 @@ class VtcRideInfolist
                     ->columns(2)
                     ->schema([
                         TextEntry::make('reference')
-                            ->label('Référence'),
+                            ->label('Référence de course / Ride reference'),
 
                         TextEntry::make('status')
                             ->label('Statut')
@@ -40,6 +40,16 @@ class VtcRideInfolist
                         TextEntry::make('platform')
                             ->label('Plateforme')
                             ->placeholder('-'),
+
+                        TextEntry::make('pickup_address')->label('Adresse de prise en charge')->placeholder('-'),
+
+                        TextEntry::make('destination')
+                            ->label('Destination')
+                            ->placeholder('-'),
+
+                        TextEntry::make('road_distance_m')
+                            ->label('Distance estimée / Estimated distance')
+                            ->state(fn (VtcRide $record): string => $record->road_distance_m === null ? 'Distance indisponible' : number_format($record->road_distance_m / 1000, 1, ',', ' ').' km'),
 
                         TextEntry::make('customer.name')
                             ->label('Client')
@@ -61,6 +71,19 @@ class VtcRideInfolist
                 Section::make('Facturation')
                     ->columns(2)
                     ->schema([
+                        TextEntry::make('quotation_invoice_status')->label('Devis et facture')
+                            ->state(function (VtcRide $record): string {
+                                $quote = \App\Models\VtcQuotation::where('vtc_ride_id', $record->id)->first();
+                                if (! $quote) return $record->demo_route ? 'Facture indisponible : trajet TEST simulé ; créez une course non simulée et son devis.' : 'Facture indisponible : créez d’abord un devis enregistré.';
+                                if (! $quote->isAccepted()) return 'Facture indisponible : acceptez le devis '.$quote->number.'.';
+                                if (\App\Models\Invoice::where('vtc_ride_id', $record->id)->whereNotNull('vtc_quotation_id')->exists()) return 'Facture disponible : devis '.$quote->number.' accepté.';
+                                $missing = [];
+                                foreach (['name' => 'nom complet', 'address' => 'adresse', 'city' => 'ville', 'country' => 'pays', 'email' => 'e-mail', 'phone' => 'téléphone'] as $field => $label) if (blank($quote->snapshot[$field] ?? null)) $missing[] = $label;
+                                if ($missing) return 'Facture indisponible : champs manquants dans le devis figé : '.implode(', ', $missing).'. Un devis corrigé est nécessaire.';
+                                try { \App\Models\CompanySettings::current()->assertReadyForInvoicing(); }
+                                catch (\Exception $e) { return 'Facture indisponible : informations de société incomplètes.'; }
+                                return 'Devis '.$quote->number.' accepté : vous pouvez générer la facture.';
+                            })->columnSpanFull(),
                         // ->state() (pas ->formatStateUsing()) partout
                         // ci-dessous où la colonne peut être NULL :
                         // Filament n'invoque formatStateUsing() que si

@@ -5,8 +5,16 @@ namespace App\Filament\Resources\VtcRides\Pages\Concerns;
 use App\Filament\Resources\VtcRides\VtcRideResource;
 use App\Models\Invoice;
 use App\Models\VtcRide;
+use App\Models\VtcQuotation;
+use App\Models\CompanySettings;
+use App\Mail\VtcQuotationMail;
+use App\Mail\VtcInvoiceMail;
+use App\Filament\Resources\Invoices\InvoiceResource;
 use Filament\Actions\Action;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Select;
 use Filament\Notifications\Notification;
+use Illuminate\Support\Facades\Mail;
 
 /**
  * Actions de transition de statut d'une course, partagées entre
@@ -33,6 +41,217 @@ use Filament\Notifications\Notification;
  */
 trait HasVtcRideWorkflowActions
 {
+    protected function calculateRoadDistanceAction(): Action
+    {
+        return Action::make('calculateRoadDistance')->label('Calculer la distance routière')
+            ->visible(fn (VtcRide $record): bool => $record->status === VtcRide::STATUS_DRAFT && VtcRideResource::canEdit($record))
+            ->authorize(fn (VtcRide $record): bool => $record->status === VtcRide::STATUS_DRAFT && VtcRideResource::canEdit($record))
+            ->action(function (VtcRide $record): void {
+                $distance = app(\App\Services\VtcRoadRouting::class)->distance((string) $record->pickup_address, (string) $record->destination);
+                $record->update(['road_distance_m' => $distance]);
+                Notification::make()->title($distance === null ? 'Distance indisponible : vérifiez les adresses et la configuration TomTom.' : 'Distance routière calculée')->send();
+            });
+    }
+
+    protected function calculateDemoRouteAction(): Action
+    {
+        return Action::make('calculateDemoRoute')->label('Calculer le trajet TEST simulé')
+            ->visible(fn (VtcRide $record): bool => config('app.env') === 'local'
+                && str_ends_with(str_replace('\\', '/', (string) config('database.connections.sqlite.database')), '/vtc-preview-demo/preview.sqlite')
+                && $record->status === VtcRide::STATUS_DRAFT && VtcRideResource::canEdit($record))
+            ->authorize(fn (VtcRide $record): bool => config('app.env') === 'local'
+                && str_ends_with(str_replace('\\', '/', (string) config('database.connections.sqlite.database')), '/vtc-preview-demo/preview.sqlite')
+                && $record->status === VtcRide::STATUS_DRAFT && VtcRideResource::canEdit($record))
+            ->schema([
+                Select::make('pickup_choice')->label('Confirmer la prise en charge — propositions simulées')
+                    ->options(fn (VtcRide $record): array => ['a' => $record->pickup_address.' — simulation A', 'b' => $record->pickup_address.' — simulation B'])->required(),
+                Select::make('destination_choice')->label('Confirmer la destination — propositions simulées')
+                    ->options(fn (VtcRide $record): array => ['a' => $record->destination.' — simulation A', 'b' => $record->destination.' — simulation B'])->required(),
+            ])
+            ->action(function (VtcRide $record, array $data): void {
+                if (blank($record->pickup_address) || blank($record->destination) || ! $record->performed_at) {
+                    Notification::make()->title('Enregistrez les deux adresses et la date de départ')->danger()->send();
+                    return;
+                }
+                if (! in_array($data['pickup_choice'] ?? null, ['a', 'b'], true) || ! in_array($data['destination_choice'] ?? null, ['a', 'b'], true)) {
+                    throw new \InvalidArgumentException('Confirmez les deux propositions simulées.');
+                }
+                $record->update(['demo_route' => [
+                    'distance_m' => 20000, 'duration_s' => 1800, 'traffic_delay_s' => null,
+                    'axes' => ['Axe simulé A', 'Axe simulé B'],
+                    'pickup_choice' => $data['pickup_choice'], 'destination_choice' => $data['destination_choice'],
+                ]]);
+                $this->redirect(route('vtc-quotations.preview', $record));
+            });
+    }
+
+    protected function acceptQuotationAction(): Action
+    {
+        return Action::make('acceptQuotation')->label('Accepter le devis')
+            ->visible(fn (VtcRide $record): bool => ($quotation = VtcQuotation::where('vtc_ride_id', $record->id)->first()) && ! $quotation->isAccepted())
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->requiresConfirmation()
+            ->action(function (VtcRide $record): void {
+                VtcQuotation::where('vtc_ride_id', $record->id)->firstOrFail()->accept();
+                Notification::make()->title('Devis accepté')->success()->send();
+            });
+    }
+
+    protected function generateQuotationInvoiceAction(): Action
+    {
+        return Action::make('generateQuotationInvoice')->label('Générer la facture')
+            ->visible(fn (VtcRide $record): bool => ($quotation = VtcQuotation::where('vtc_ride_id', $record->id)->first()) && $quotation->isAccepted())
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->action(function (VtcRide $record): void {
+                try {
+                    $quotation = VtcQuotation::where('vtc_ride_id', $record->id)->firstOrFail();
+                    $existing = Invoice::where('vtc_ride_id', $record->id)->first();
+                    if (! $quotation->isAccepted() && ! $existing) { throw new \DomainException('Le devis doit être accepté avant facturation.'); }
+                    if ($existing && ! $existing->vtc_quotation_id) {
+                        if (! InvoiceResource::canView($existing)) {
+                            throw new \RuntimeException('Une facture historique existe déjà pour cette course.');
+                        }
+                        $this->redirect(route('invoices.pdf', $existing));
+                        return;
+                    }
+                    if ($existing && $existing->vtc_quotation_id) {
+                        $this->redirect(route('vtc-invoices.pdf', $existing));
+                        return;
+                    }
+                    try {
+                        CompanySettings::current()->assertReadyForInvoicing();
+                    } catch (\Exception $e) {
+                        $this->redirect(route('vtc-invoices.preview', $quotation));
+                        return;
+                    }
+                    $invoice = Invoice::generateFromVtcQuotation($quotation);
+                    if (! $invoice->vtc_quotation_id) {
+                        if (! InvoiceResource::canView($invoice)) {
+                            throw new \RuntimeException('Une facture historique existe déjà pour cette course.');
+                        }
+                        $this->redirect(route('invoices.pdf', $invoice));
+                        return;
+                    }
+                    $this->redirect(route('vtc-invoices.pdf', $invoice));
+                } catch (\Throwable $e) {
+                    Notification::make()->title('Facture impossible')->body($e->getMessage())->danger()->send();
+                }
+            });
+    }
+
+    protected function openQuotationInvoiceAction(): Action
+    {
+        return Action::make('openQuotationInvoice')->label('Ouvrir la facture')
+            ->visible(fn (VtcRide $record): bool => Invoice::where('vtc_ride_id', $record->id)->whereNotNull('vtc_quotation_id')->exists())
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->url(fn (VtcRide $record): string => route('vtc-invoices.pdf', Invoice::where('vtc_ride_id', $record->id)->whereNotNull('vtc_quotation_id')->firstOrFail()))
+            ->openUrlInNewTab();
+    }
+
+    protected function sendQuotationInvoiceAction(): Action
+    {
+        return Action::make('sendQuotationInvoice')->label('Envoyer la facture')
+            ->visible(fn (VtcRide $record): bool => Invoice::where('vtc_ride_id', $record->id)->whereNotNull('vtc_quotation_id')
+                ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('vtc_invoice_send_requests')->whereColumn('vtc_invoice_send_requests.invoice_id', 'invoices.id'))->exists())
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->action(function (VtcRide $record): void {
+                $this->dispatchQuotationInvoice($record, false);
+            });
+    }
+
+    protected function resendQuotationInvoiceAction(): Action
+    {
+        return Action::make('resendQuotationInvoice')->label('Renvoyer la facture')
+            ->visible(fn (VtcRide $record): bool => Invoice::where('vtc_ride_id', $record->id)->whereNotNull('vtc_quotation_id')
+                ->whereExists(fn ($q) => $q->selectRaw('1')->from('vtc_invoice_send_requests')->whereColumn('vtc_invoice_send_requests.invoice_id', 'invoices.id')->where('status', '!=', 'processing'))->exists())
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->requiresConfirmation()
+            ->action(fn (VtcRide $record) => $this->dispatchQuotationInvoice($record, true));
+    }
+
+    private function dispatchQuotationInvoice(VtcRide $record, bool $resend): void
+    {
+        try {
+            $invoice = Invoice::where('vtc_ride_id', $record->id)->whereNotNull('vtc_quotation_id')->firstOrFail();
+            $result = app(\App\Services\VtcInvoiceSender::class)->send($invoice, $resend);
+            $title = match ($result) {
+                'logged' => 'Envoi de test enregistré dans le journal',
+                'queued' => 'En attente d’envoi',
+                'sent' => 'Facture envoyée',
+                default => 'Une demande existe déjà ; utilisez Renvoyer pour un nouvel envoi.',
+            };
+            Notification::make()->title($title)->success()->send();
+        } catch (\Throwable $e) {
+            Notification::make()->title('Envoi impossible')->body($e->getMessage())->danger()->send();
+        }
+    }
+
+    protected function createQuotationAction(): Action
+    {
+        return Action::make('createQuotation')
+            ->label('Créer le devis')
+            ->icon('heroicon-o-document-plus')
+            ->visible(fn (VtcRide $record): bool => $record->status === VtcRide::STATUS_CONFIRMED)
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->fillForm(fn (VtcRide $record): array => $record->customerContact())
+            ->schema([
+                TextInput::make('name')->label('Nom complet')->required()->maxLength(255),
+                TextInput::make('address')->label('Adresse du client')->required()->maxLength(255),
+                TextInput::make('city')->label('Ville')->required()->maxLength(255),
+                TextInput::make('country')->label('Pays')->required()->maxLength(255),
+                TextInput::make('phone')->label('Téléphone')->required()->maxLength(255),
+                TextInput::make('email')->label('E-mail')->email()->required()->maxLength(255),
+            ])
+            ->action(function (VtcRide $record, array $data): void {
+                try {
+                    CompanySettings::current()->assertReadyForInvoicing();
+                } catch (\Exception $e) {
+                    session()->put('vtc_quote_preview.'.$record->id, $data);
+                    $this->redirect(route('vtc-quotations.preview', $record));
+                    return;
+                }
+                try {
+                    $quotation = VtcQuotation::issue($record, $data);
+                    $this->redirect(route('vtc-quotations.pdf', $quotation));
+                } catch (\Throwable $e) {
+                    Notification::make()->title('Devis impossible')->body($e->getMessage())->danger()->send();
+                }
+            });
+    }
+
+    protected function previewQuotationAction(): Action
+    {
+        return Action::make('previewQuotation')->label('Aperçu TEST du devis')
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->url(fn (VtcRide $record): string => route('vtc-quotations.preview', $record))->openUrlInNewTab();
+    }
+
+    protected function openQuotationAction(): Action
+    {
+        return Action::make('openQuotation')->label('Ouvrir le devis')
+            ->visible(fn (VtcRide $record): bool => VtcQuotation::where('vtc_ride_id', $record->id)->exists())
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->url(fn (VtcRide $record): string => route('vtc-quotations.pdf', VtcQuotation::where('vtc_ride_id', $record->id)->firstOrFail()))
+            ->openUrlInNewTab();
+    }
+
+    protected function sendQuotationAction(): Action
+    {
+        return Action::make('sendQuotation')->label('Envoyer le devis')
+            ->visible(fn (VtcRide $record): bool => VtcQuotation::where('vtc_ride_id', $record->id)->exists())
+            ->authorize(fn (VtcRide $record): bool => VtcRideResource::canView($record))
+            ->action(function (VtcRide $record): void {
+                try {
+                    CompanySettings::current()->assertReadyForInvoicing();
+                    $quotation = VtcQuotation::where('vtc_ride_id', $record->id)->firstOrFail();
+                    Mail::to($quotation->snapshot['email'])->queue(new VtcQuotationMail($quotation));
+                    Notification::make()->title('Devis mis en file')->success()->send();
+                } catch (\Throwable $e) {
+                    Notification::make()->title('Envoi impossible')->body($e->getMessage())->danger()->send();
+                }
+            });
+    }
+
     protected function confirmRideAction(): Action
     {
         return Action::make('confirmRide')
@@ -149,6 +368,7 @@ trait HasVtcRideWorkflowActions
             ->color('success')
             ->visible(fn (VtcRide $record): bool => VtcRideResource::canEdit($record)
                 && $record->status === VtcRide::STATUS_CONFIRMED
+                && ! VtcQuotation::where('vtc_ride_id', $record->id)->exists()
                 && ! Invoice::where('vtc_ride_id', $record->id)->exists())
             ->authorize(fn (VtcRide $record): bool => VtcRideResource::canEdit($record))
             ->authorizationNotification()
@@ -156,6 +376,9 @@ trait HasVtcRideWorkflowActions
             ->requiresConfirmation()
             ->action(function (VtcRide $record) {
                 try {
+                    if (VtcQuotation::where('vtc_ride_id', $record->id)->exists()) {
+                        throw new \RuntimeException('Utilisez la facturation depuis le devis.');
+                    }
                     $invoice = Invoice::generateFromVtcRide($record);
 
                     Notification::make()

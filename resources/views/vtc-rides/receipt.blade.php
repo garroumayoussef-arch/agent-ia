@@ -68,20 +68,28 @@
     <button class="print-button" onclick="window.print()">Imprimer</button>
 
     <header>
-        <h1>{{ config('app.name') }}</h1>
+        <h1>MAGARROU</h1>
         <div class="reference">Reçu {{ $ride->reference }}</div>
     </header>
 
+    @php($contact = $ride->customerContact())
+    @php($company = \App\Models\CompanySettings::query()->find(1))
+    <h2>Entreprise</h2>
+    <table class="details">
+        <tr><td>Nom</td><td>{{ $company?->legal_name ?: 'MAGARROU' }}</td></tr>
+        @if($company?->address)<tr><td>Adresse</td><td>{{ $company->address }}, {{ $company->postal_code }} {{ $company->city }}, {{ $company->country }}</td></tr>@endif
+        @if($company?->siren)<tr><td>SIREN</td><td>{{ $company->siren }}</td></tr>@endif
+    </table>
     <h2>Client</h2>
     <table class="details">
-        <tr><td>Nom</td><td>{{ $ride->customer?->name ?? '-' }}</td></tr>
+        <tr><td>Nom</td><td>{{ $contact['name'] ?: '-' }}</td></tr>
         @if ($ride->customer?->company)
             <tr><td>Société</td><td>{{ $ride->customer->company }}</td></tr>
         @endif
-        <tr><td>Adresse</td><td>{{ $ride->customer?->address ?? '-' }}</td></tr>
-        <tr><td>Ville / Pays</td><td>{{ trim(($ride->customer?->city ?? '').' '.($ride->customer?->country ?? ''), ' ') ?: '-' }}</td></tr>
-        <tr><td>Email</td><td>{{ $ride->customer?->email ?? '-' }}</td></tr>
-        <tr><td>Téléphone</td><td>{{ $ride->customer?->phone ?? '-' }}</td></tr>
+        <tr><td>Adresse</td><td>{{ $contact['address'] ?: '-' }}</td></tr>
+        <tr><td>Ville / Pays</td><td>{{ trim(($contact['city'] ?? '').' '.($contact['country'] ?? '')) ?: '-' }}</td></tr>
+        <tr><td>Email</td><td>{{ $contact['email'] ?: '-' }}</td></tr>
+        <tr><td>Téléphone</td><td>{{ $contact['phone'] ?: '-' }}</td></tr>
     </table>
 
     <h2>Course</h2>

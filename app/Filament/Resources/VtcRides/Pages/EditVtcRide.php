@@ -16,9 +16,38 @@ class EditVtcRide extends EditRecord
 
     protected static string $resource = VtcRideResource::class;
 
+    protected function mutateFormDataBeforeFill(array $data): array
+    {
+        $contact = $this->record->customerContact();
+        foreach (['name', 'address', 'city', 'country', 'phone', 'email'] as $field) {
+            $data['customer_'.$field] = $contact[$field];
+        }
+        return $data;
+    }
+
+    protected function mutateFormDataBeforeSave(array $data): array
+    {
+        if (! auth()->user()->hasAnyRole(['admin', 'manager'])) {
+            $data['driver_id'] = $this->record->driver_id;
+        }
+
+        return $data;
+    }
+
     protected function getHeaderActions(): array
     {
         return [
+            $this->calculateRoadDistanceAction(),
+            $this->calculateDemoRouteAction(),
+            $this->createQuotationAction(),
+            $this->previewQuotationAction(),
+            $this->openQuotationAction(),
+            $this->sendQuotationAction(),
+            $this->acceptQuotationAction(),
+            $this->generateQuotationInvoiceAction(),
+            $this->openQuotationInvoiceAction(),
+            $this->sendQuotationInvoiceAction(),
+            $this->resendQuotationInvoiceAction(),
             $this->confirmRideAction(),
             $this->cancelRideAction(),
             $this->receiptAction(),

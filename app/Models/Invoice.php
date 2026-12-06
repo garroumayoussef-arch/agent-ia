@@ -35,6 +35,7 @@ class Invoice extends Model
         'discount_amount' => 'decimal:2',
         'tax_amount' => 'decimal:2',
         'total_ttc' => 'decimal:2',
+        'vtc_quotation_snapshot' => 'array',
     ];
 
     public const STATUS_ISSUED = 'issued';
@@ -284,6 +285,109 @@ class Invoice extends Model
      * (VtcRide::markAsConfirmed() reste inchangée) — même principe que
      * generateFromSalesOrder() ci-dessus.
      */
+    public static function generateFromVtcQuotation(VtcQuotation $quotation): self
+    {
+        $settings = CompanySettings::current();
+        $settings->assertReadyForInvoicing();
+
+        $sqlite = DB::connection()->getDriverName() === 'sqlite';
+        $outerTransaction = DB::transactionLevel() > 0;
+        $maxAttempts = 30;
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+        try {
+            return DB::transaction(function () use ($quotation, $settings): self {
+            $ride = VtcRide::whereKey($quotation->vtc_ride_id)->lockForUpdate()->firstOrFail();
+            $existing = static::where('vtc_ride_id', $ride->id)->first();
+            if ($existing) {
+                return $existing;
+            }
+            if (! $quotation->isAccepted()) {
+                throw new \DomainException('Le devis doit être accepté avant facturation.');
+            }
+            if ($ride->status !== VtcRide::STATUS_CONFIRMED) {
+                throw new \DomainException('Seule une course confirmée peut être facturée.');
+            }
+            $s = $quotation->snapshot;
+            $missing = [];
+            foreach (['name' => 'nom complet', 'address' => 'adresse', 'city' => 'ville', 'country' => 'pays', 'email' => 'e-mail', 'phone' => 'téléphone'] as $field => $label) {
+                if (blank($s[$field] ?? null)) $missing[] = $label;
+            }
+            if ($missing) throw new \DomainException('Facture impossible : champs manquants dans le devis accepté : '.implode(', ', $missing).'. Le devis est figé ; un devis corrigé est nécessaire.');
+            $type = $s['customer_type'] ?? Customer::TYPE_INDIVIDUAL;
+            $business = $type === Customer::TYPE_BUSINESS;
+            if ($business && (blank($s['customer_siren'] ?? null) || blank($s['customer_country'] ?? null))) {
+                throw new \DomainException('Le SIREN et le pays du client professionnel doivent figurer dans le devis.');
+            }
+            DB::table('vtc_document_sequences')->insertOrIgnore(['series' => 'FAC', 'last_number' => 0]);
+            $sequence = DB::table('vtc_document_sequences')->where('series', 'FAC')->lockForUpdate()->first();
+            $next = $sequence->last_number + 1;
+            if (DB::table('vtc_document_sequences')->where('series', 'FAC')->where('last_number', $sequence->last_number)->update(['last_number' => $next]) !== 1) {
+                throw new \RuntimeException('Conflit de numérotation de la facture.');
+            }
+            $customer = new Customer(['country' => $s['customer_country'] ?? null]);
+            $invoice = static::create([
+                'vtc_ride_id' => $ride->id, 'vtc_quotation_id' => $quotation->id,
+                'vtc_quotation_snapshot' => $s, 'number' => sprintf('FAC-%04d', $next),
+                'issued_at' => now()->toDateString(), 'sale_completed_at' => \Illuminate\Support\Carbon::parse($s['date'])->toDateString(),
+                'operation_category' => 'prestation', 'transaction_type' => static::resolveTransactionType($customer, $settings, $business),
+                'vtc_ride_reference' => $s['reference'], 'customer_id' => $s['customer_id'] ?? null,
+                'customer_type' => $type, 'customer_name' => $s['name'], 'customer_company' => $s['customer_company'] ?? null,
+                'customer_address' => $s['address'], 'customer_city' => $s['city'], 'customer_country' => $s['country'],
+                'customer_siren' => $s['customer_siren'] ?? null, 'customer_vat_number' => $s['customer_vat_number'] ?? null,
+                'seller_legal_name' => $settings->legal_name, 'seller_legal_form' => $settings->legal_form,
+                'seller_share_capital' => $settings->share_capital, 'seller_address' => $settings->address,
+                'seller_postal_code' => $settings->postal_code, 'seller_city' => $settings->city, 'seller_country' => $settings->country,
+                'seller_siren' => $settings->siren, 'seller_siret' => $settings->siret, 'seller_rcs_city' => $settings->rcs_city,
+                'seller_vat_number' => $settings->vat_number, 'vat_regime_snapshot' => $settings->vat_regime,
+                'vat_exemption_mention_snapshot' => $settings->vat_exemption_mention, 'vat_payment_option_snapshot' => $settings->vat_payment_option,
+                'payment_terms_snapshot' => $settings->payment_terms_text, 'discount_terms_snapshot' => $settings->discount_terms_text,
+                'late_penalty_snapshot' => $settings->late_penalty_text, 'recovery_indemnity_amount_snapshot' => $settings->recovery_indemnity_amount,
+                'total_ht' => $s['total_ht'], 'discount_amount' => $s['discount'], 'tax_amount' => $s['tax_amount'], 'total_ttc' => $s['total_ttc'],
+                'user_id' => auth()->id(), 'status' => self::STATUS_ISSUED,
+            ]);
+            InvoiceLine::create([
+                'invoice_id' => $invoice->id, 'product_name' => 'Course VTC — '.$s['reference'], 'quantity' => 1,
+                'unit_price_ht' => $s['total_ht'], 'subtotal_ht' => $s['total_ht'], 'tax_rate' => $s['tax_rate'],
+                'tax_amount' => $s['tax_amount'], 'total_ttc' => $s['total_ttc'],
+            ]);
+            return $invoice;
+            }, $sqlite ? 1 : 5);
+        } catch (\Illuminate\Database\QueryException $e) {
+            $sqliteCode = (int) ($e->errorInfo[1] ?? 0);
+            $sqliteLocked = $sqlite && in_array($sqliteCode & 0xff, [5, 6], true);
+            $rideUniqueViolation = in_array((string) $e->getCode(), ['23000', '23505'], true)
+                && str_contains(strtolower($e->getMessage()), 'vtc_ride_id');
+
+            if ($sqliteLocked && ! $outerTransaction) {
+                // La transaction a été annulée : sa lecture ne conserve plus
+                // le verrou qui empêchait l'autre demande de terminer.
+                try {
+                    $existing = static::where('vtc_ride_id', $quotation->vtc_ride_id)->first();
+                } catch (\Illuminate\Database\QueryException $lookupError) {
+                    $lookupCode = (int) ($lookupError->errorInfo[1] ?? 0);
+                    if (! in_array($lookupCode & 0xff, [5, 6], true)) {
+                        throw $lookupError;
+                    }
+                    $existing = null;
+                }
+                if ($existing) {
+                    return $existing;
+                }
+                if ($attempt < $maxAttempts) {
+                    usleep(random_int(20_000, 50_000));
+                    continue;
+                }
+            } elseif ($rideUniqueViolation) {
+                $existing = static::where('vtc_ride_id', $quotation->vtc_ride_id)->first();
+                if ($existing) {
+                    return $existing;
+                }
+            }
+            throw $e;
+        }
+        }
+    }
+
     public static function generateFromVtcRide(VtcRide $ride): self
     {
         if ($ride->status !== VtcRide::STATUS_CONFIRMED) {
@@ -510,6 +614,11 @@ class Invoice extends Model
     public function vtcRide(): BelongsTo
     {
         return $this->belongsTo(VtcRide::class);
+    }
+
+    public function vtcQuotation(): BelongsTo
+    {
+        return $this->belongsTo(VtcQuotation::class);
     }
 
     public function customer(): BelongsTo

@@ -16,6 +16,17 @@ class ViewVtcRide extends ViewRecord
     protected function getHeaderActions(): array
     {
         return [
+            $this->calculateRoadDistanceAction(),
+            $this->calculateDemoRouteAction(),
+            $this->createQuotationAction(),
+            $this->previewQuotationAction(),
+            $this->openQuotationAction(),
+            $this->sendQuotationAction(),
+            $this->acceptQuotationAction(),
+            $this->generateQuotationInvoiceAction(),
+            $this->openQuotationInvoiceAction(),
+            $this->sendQuotationInvoiceAction(),
+            $this->resendQuotationInvoiceAction(),
             $this->confirmRideAction(),
             $this->cancelRideAction(),
             $this->receiptAction(),

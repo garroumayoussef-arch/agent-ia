@@ -57,13 +57,8 @@ class VtcRideResource extends Resource
      * - un utilisateur sans Driver associé (et sans rôle admin/manager) :
      *   aucun accès, y compris à la liste elle-même (canViewAny).
      *
-     * canCreate()/canDelete()/canDeleteAny() restent réservés à
-     * admin/manager : un chauffeur ne crée ni ne supprime de course
-     * (seule la MODIFICATION de ses propres courses en brouillon lui
-     * est ouverte, cf. canEdit) — non explicitement demandé mais évite
-     * qu'un chauffeur puisse créer une course et l'assigner à un autre
-     * chauffeur via le champ driver_id du formulaire, qui reste ouvert
-     * à tous les chauffeurs existants.
+     * La création est ouverte au chauffeur lié ; son identité est
+     * imposée côté serveur. La suppression reste réservée à l'administration.
      */
     public static function canViewAny(): bool
     {
@@ -83,7 +78,7 @@ class VtcRideResource extends Resource
 
     public static function canCreate(): bool
     {
-        return static::isAdminOrManager();
+        return static::isAdminOrManager() || static::currentDriver() !== null;
     }
 
     public static function canEdit(Model $record): bool

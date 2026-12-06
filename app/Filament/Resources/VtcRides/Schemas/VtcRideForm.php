@@ -8,6 +8,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Schema;
+use Filament\Schemas\Components\Section;
 use Illuminate\Support\Str;
 
 /**
@@ -38,12 +39,24 @@ class VtcRideForm
                 Select::make('customer_id')
                     ->label('Client')
                     ->relationship('customer', 'name')
+                    ->visible(fn (): bool => auth()->user()?->hasAnyRole(['admin', 'manager']) ?? false)
                     ->searchable()
                     ->preload(),
+
+                Section::make('Informations du client')
+                    ->schema([
+                        TextInput::make('customer_name')->label('Nom complet')->maxLength(255),
+                        TextInput::make('customer_address')->label('Adresse du client')->maxLength(255),
+                        TextInput::make('customer_city')->label('Ville du client')->maxLength(255),
+                        TextInput::make('customer_country')->label('Pays du client')->maxLength(255),
+                        TextInput::make('customer_phone')->label('Téléphone')->tel()->maxLength(255),
+                        TextInput::make('customer_email')->label('E-mail')->email()->maxLength(255),
+                    ])->columns(2)->columnSpanFull(),
 
                 Select::make('driver_id')
                     ->label('Chauffeur')
                     ->relationship('driver', 'name')
+                    ->visible(fn (): bool => auth()->user()?->hasAnyRole(['admin', 'manager']) ?? false)
                     ->searchable()
                     ->preload()
                     ->helperText('Obligatoire pour confirmer la course, pas pour l\'enregistrer en brouillon.'),
@@ -58,6 +71,14 @@ class VtcRideForm
                 TextInput::make('platform')
                     ->label('Plateforme')
                     ->helperText('Optionnel : direct, Uber, Bolt...'),
+
+                TextInput::make('pickup_address')
+                    ->label('Adresse de prise en charge')
+                    ->maxLength(255),
+
+                TextInput::make('destination')
+                    ->label('Adresse de destination')
+                    ->maxLength(255),
 
                 DateTimePicker::make('performed_at')
                     ->label('Date et heure de la prestation'),
