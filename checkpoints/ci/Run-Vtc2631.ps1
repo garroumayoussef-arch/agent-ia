@@ -16,6 +16,7 @@ $env:APP_ENV='testing'; $env:DB_URL=''; $env:MAIL_URL=''; $env:QUEUE_CONNECTION=
 $env:MAIL_FROM_ADDRESS='vtc-test@example.test'; $env:MAIL_FROM_NAME='VTC TEST'; $env:VIEW_COMPILED_PATH=Join-Path $root 'views'
 $null=[IO.Directory]::CreateDirectory($env:VIEW_COMPILED_PATH)
 $php=(Get-Command php -CommandType Application).Source
+Require-Vtc ($php -ceq $env:CHECKPOINT_CI_PHP -and $php -ceq (Join-Path $env:RUNNER_TEMP 'checkpoint-php-8.5.8/install/bin/php')) 'VTC tests require the verified PHP binary.'
 $prefix=@('-n','-E','nsenter','--target',$NamespacePid,'--net',"--setgid=$RunnerGid","--setuid=$RunnerUid",'--',$php,'-d','memory_limit=512M')
 function Start-Vtc([string[]]$Arguments) {
     $info=[Diagnostics.ProcessStartInfo]::new(); $info.FileName='sudo'; $info.WorkingDirectory=$Source

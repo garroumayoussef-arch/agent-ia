@@ -13,7 +13,7 @@ permissions:
 # Repository variables must be approved and exact. No latest-version fallback.
 env:
   CHECKPOINT_PWSH_VERSION: ${{ vars.CHECKPOINT_PWSH_VERSION }}
-  CHECKPOINT_COMPOSER_VERSION: ${{ vars.CHECKPOINT_COMPOSER_VERSION }}
+  CHECKPOINT_COMPOSER_VERSION: '2.10.2'
   CHECKPOINT_POSTGRES_IMAGE: ${{ vars.CHECKPOINT_POSTGRES_IMAGE }}
   CHECKPOINT_PG_PORT: '5432'
   APP_ENV: testing
@@ -24,7 +24,7 @@ env:
 jobs:
   integrity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     outputs:
       history: ${{ steps.plan.outputs.history }}
       new: ${{ steps.plan.outputs.new }}
@@ -42,16 +42,13 @@ jobs:
           $registry = Read-Registry ([IO.File]::ReadAllBytes('./checkpoints/reconciliation/2.6.26-2.6.29.json'))
           Assert-HistoricalApproval $registry
           $null = Read-AdditionalRegistry ([IO.File]::ReadAllBytes('./checkpoints/reconciliation/2.6.30-2.6.31.draft.json'))
-          Assert-Ci ($env:CHECKPOINT_COMPOSER_VERSION -match '^2\.\d+\.\d+$') 'Exact Composer version is required.'
+          Assert-Ci ($env:CHECKPOINT_COMPOSER_VERSION -ceq '2.10.2') 'Composer 2.10.2 is required.'
           Assert-Ci ($env:CHECKPOINT_PWSH_VERSION -match '^7\.\d+\.\d+$') 'Exact PowerShell version is required.'
           Assert-Ci ($PSVersionTable.PSVersion.ToString() -ceq $env:CHECKPOINT_PWSH_VERSION) 'Runner PowerShell version differs from approved pin.'
           Assert-Ci ($env:CHECKPOINT_POSTGRES_IMAGE -cmatch '^postgres:(?:16|17)\.[0-9]+(?:-[a-z0-9.-]+)?@sha256:[0-9a-f]{64}$') 'PostgreSQL version and digest are required.'
-      - uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # 2.35.5
-        with:
-          php-version: '8.5.8'
-          extensions: pdo_sqlite, sqlite3, pdo_pgsql, mbstring, intl, dom, xml, curl, zip
-          tools: composer:${{ vars.CHECKPOINT_COMPOSER_VERSION }}
-          coverage: none
+      - name: Build verified PHP and Composer
+        shell: bash
+        run: bash ./checkpoints/ci/Install-Php858-Linux.sh
       - name: Check every selected checkpoint and select mandatory tests
         id: plan
         shell: pwsh
@@ -89,7 +86,7 @@ jobs:
         with:
           php-version: '8.5.8'
           extensions: pdo_sqlite, sqlite3, pdo_pgsql, mbstring, intl, dom, xml, curl, zip
-          tools: composer:${{ vars.CHECKPOINT_COMPOSER_VERSION }}
+          tools: composer:2.10.2
           coverage: none
       - name: Existing local hooks and checkpoint system in disposable Windows fixtures
         shell: powershell
@@ -107,7 +104,7 @@ jobs:
     needs: integrity
     if: needs.integrity.outputs.history != '0' && needs.integrity.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -136,12 +133,9 @@ jobs:
         with:
           name: checkpoint-plan
           path: ${{ runner.temp }}/checkpoint-plan
-      - uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f
-        with:
-          php-version: '8.5.8'
-          extensions: pdo_sqlite, sqlite3, pdo_pgsql, mbstring, intl, dom, xml, curl, zip
-          tools: composer:${{ vars.CHECKPOINT_COMPOSER_VERSION }}
-          coverage: none
+      - name: Build verified PHP and Composer
+        shell: bash
+        run: bash ./checkpoints/ci/Install-Php858-Linux.sh
       - name: Initialize only the verified disposable service
         shell: pwsh
         env:
@@ -165,7 +159,7 @@ jobs:
     needs: [integrity, historical]
     if: always() && needs.integrity.outputs.new != '0' && needs.integrity.result == 'success' && (needs.historical.result == 'success' || needs.historical.result == 'skipped')
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -194,12 +188,9 @@ jobs:
         with:
           name: checkpoint-plan
           path: ${{ runner.temp }}/checkpoint-plan
-      - uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f
-        with:
-          php-version: '8.5.8'
-          extensions: pdo_sqlite, sqlite3, pdo_pgsql, mbstring, intl, dom, xml, curl, zip
-          tools: composer:${{ vars.CHECKPOINT_COMPOSER_VERSION }}
-          coverage: none
+      - name: Build verified PHP and Composer
+        shell: bash
+        run: bash ./checkpoints/ci/Install-Php858-Linux.sh
       - name: Initialize only the verified disposable service
         shell: pwsh
         env:

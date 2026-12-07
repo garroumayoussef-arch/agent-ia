@@ -148,5 +148,8 @@ try {
 # Enter ONLY its network namespace, keeping host PHP/filesystem, so the existing
 # tests really see 127.0.0.1 on both client and server. No test guard is weakened.
 $phpPath = (Get-Command php -CommandType Application).Source
+Require-Pg ($phpPath -ceq $env:CHECKPOINT_CI_PHP -and $phpPath -ceq (Join-Path $env:RUNNER_TEMP 'checkpoint-php-8.5.8/install/bin/php')) 'PostgreSQL verification requires the verified PHP binary.'
+$namespaceVersion = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath,'-r','echo PHP_VERSION;')
+Require-Pg ($namespaceVersion -ceq '8.5.8') 'PHP version inside the PostgreSQL namespace differs.'
 $null = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath) $php
 Write-Host 'Four disposable databases verified empty; non-root PHP and 20 mandatory authentication/isolation refusals verified.'

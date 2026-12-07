@@ -248,14 +248,19 @@ function Get-NewCheckpointPlan($Selection, [array]$Commits, $Registry, $Addition
 }
 function Get-RuntimeProfile {
     Assert-Ci ($env:CHECKPOINT_PWSH_VERSION -match '^7\.\d+\.\d+$' -and $PSVersionTable.PSVersion.ToString() -ceq $env:CHECKPOINT_PWSH_VERSION) 'PowerShell exact version is not configured or differs.'
-    Assert-Ci ($env:CHECKPOINT_COMPOSER_VERSION -match '^2\.\d+\.\d+$') 'Composer must be pinned to an exact version.'
+    Assert-Ci ($env:CHECKPOINT_COMPOSER_VERSION -ceq '2.10.2') 'Composer 2.10.2 is required.'
     Assert-Ci ($env:CHECKPOINT_POSTGRES_IMAGE -cmatch '^postgres:(?:16|17)\.[0-9]+(?:-[a-z0-9.-]+)?@sha256:[0-9a-f]{64}$') 'PostgreSQL image must include version and digest.'
-    $php = [Text.Encoding]::UTF8.GetString((Invoke-CiNative 'php' @('-r','echo PHP_VERSION;') $script:Repository))
+    $phpPath = (Get-Command php -CommandType Application).Source
+    $expectedPhp = Join-Path $env:RUNNER_TEMP 'checkpoint-php-8.5.8/install/bin/php'
+    Assert-Ci ($env:CHECKPOINT_CI_PHP -ceq $expectedPhp -and $phpPath -ceq $expectedPhp) 'Unexpected PHP binary.'
+    $php = [Text.Encoding]::UTF8.GetString((Invoke-CiNative $phpPath @('-r','echo PHP_VERSION;') $script:Repository))
     Assert-Ci ($php -ceq '8.5.8') 'PHP historical replay requires exactly 8.5.8.'
-    $composer = [Text.Encoding]::UTF8.GetString((Invoke-CiNative 'composer' @('--version','--no-ansi') $script:Repository))
+    $composerPath = (Get-Command composer -CommandType Application).Source
+    Assert-Ci ($composerPath -ceq (Join-Path $env:RUNNER_TEMP 'checkpoint-php-8.5.8/install/bin/composer')) 'Unexpected Composer binary.'
+    $composer = [Text.Encoding]::UTF8.GetString((Invoke-CiNative $composerPath @('--version','--no-ansi') $script:Repository))
     Assert-Ci ($composer -match "Composer version $([regex]::Escape($env:CHECKPOINT_COMPOSER_VERSION))(?:\s|$)") 'Composer installed version differs.'
-    $extensions = [Text.Encoding]::UTF8.GetString((Invoke-CiNative 'php' @('-r','foreach (["pdo_sqlite","sqlite3","pdo_pgsql","mbstring","intl","dom","xml","curl","zip"] as $e) { if (!extension_loaded($e)) {exit(1);} echo $e."=".phpversion($e).";"; }') $script:Repository))
-    return [ordered]@{php=$php;composer=$env:CHECKPOINT_COMPOSER_VERSION;pwsh=$PSVersionTable.PSVersion.ToString();postgres_image=$env:CHECKPOINT_POSTGRES_IMAGE;runner_image=$env:ImageVersion;extensions=$extensions;git=(Git-Text @('--version'));pdo_pgsql=[Text.Encoding]::UTF8.GetString((Invoke-CiNative 'php' @('--ri','pdo_pgsql') $script:Repository))}
+    $extensions = [Text.Encoding]::UTF8.GetString((Invoke-CiNative $phpPath @('-r','foreach (["pdo_sqlite","sqlite3","pdo_pgsql","mbstring","intl","dom","xml","curl","zip"] as $e) { if (!extension_loaded($e)) {exit(1);} echo $e."=".phpversion($e).";"; }') $script:Repository))
+    return [ordered]@{php=$php;composer=$env:CHECKPOINT_COMPOSER_VERSION;pwsh=$PSVersionTable.PSVersion.ToString();postgres_image=$env:CHECKPOINT_POSTGRES_IMAGE;runner_image=$env:ImageVersion;extensions=$extensions;git=(Git-Text @('--version'));pdo_pgsql=[Text.Encoding]::UTF8.GetString((Invoke-CiNative $phpPath @('--ri','pdo_pgsql') $script:Repository))}
 }
 function Get-CertificationKey([string]$Head, $Profile) {
     # Only narrowly identified documentation can change without invalidating replay.
@@ -385,6 +390,7 @@ if ($Mode -eq 'Run') {
     $junit = Join-Path $OutputDirectory "junit-$Commit.xml"
     Assert-Ci ($env:CHECKPOINT_PG_NET_PID -cmatch '^[0-9]+$') 'Missing verified disposable PostgreSQL namespace.'
     $phpPath = (Get-Command php -CommandType Application).Source
+    Assert-Ci ($phpPath -ceq $env:CHECKPOINT_CI_PHP) 'PostgreSQL test PHP differs from the verified binary.'
     $runnerUid = [Text.Encoding]::UTF8.GetString((Invoke-CiNative 'id' @('-u') $scratch)).Trim()
     $runnerGid = [Text.Encoding]::UTF8.GetString((Invoke-CiNative 'id' @('-g') $scratch)).Trim()
     Assert-Ci ($runnerUid -cmatch '^[1-9][0-9]*$' -and $runnerGid -cmatch '^[1-9][0-9]*$') 'PHPUnit requires a non-root runner UID/GID.'
