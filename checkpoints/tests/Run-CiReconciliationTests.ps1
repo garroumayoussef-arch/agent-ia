@@ -39,6 +39,26 @@ Reject 'archive path cannot escape' { $r=Fresh-Registry; $r.entries[0].manifest_
 Reject 'one-byte tampering is forbidden' { $r=Fresh-Registry; $bytes=[Convert]::FromBase64String($r.entries[0].manifest_base64); $bytes[0]=$bytes[0] -bxor 1; $r.entries[0].manifest_base64=[Convert]::ToBase64String($bytes); Read-Registry (Registry-Bytes $r) } 'SHA-256 mismatch'
 Reject 'byte length cannot be rewritten' { $r=Fresh-Registry; $r.entries[0].manifest_byte_length++; Read-Registry (Registry-Bytes $r) } 'byte length'
 Reject 'duplicate JSON names are forbidden' { Read-CiJson '{"schema_version":1,"schema_version":2}' } 'Duplicate JSON'
+
+# Two entirely synthetic manifests and a synthetic approval: never write an attestation.
+function New-AdditionalFixture {
+    $specs = @(); $entries = @()
+    foreach ($number in 1..2) {
+        $step = "fixture-$number"; $depends = "previous-$number"; $sha = [string]$number * 40
+        $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json @{step=$step;depends_on=$depends;locked=$false;allowed_paths=@('fixture.php');test_command='fixture'} -Compress))
+        $hash = Get-ByteHash $bytes
+        $specs += @{step=$step;depends=$depends;sha=$sha;bytes=123;hash=('a'*64);publicBytes=$bytes.Length;publicHash=$hash}
+        $entries += @{step=$step;commit_sha=$sha;tag="checkpoint/$step";local_archive_byte_length=123;local_archive_sha256=('a'*64);public_manifest_byte_length=$bytes.Length;public_manifest_sha256=$hash;public_manifest_json=[Text.Encoding]::UTF8.GetString($bytes)}
+    }
+    return @{specs=$specs;registry=@{schema_version=2;purpose='public-checkpoint-reconciliation';provenance='projection-of-local-working-tree';entries=$entries;approval=@{status='approved';operator='FIXTURE';approved_at='2000-01-01T00:00:00Z';reference='fixture';statement='fixture only'}}}
+}
+Accept 'synthetic additional archives and attestation are valid' { $f=New-AdditionalFixture; Assert-AdditionalRegistry $f.registry $f.specs }
+Reject 'additional missing attestation is refused' { $f=New-AdditionalFixture; $f.registry.approval=@{}; Assert-AdditionalRegistry $f.registry $f.specs } 'approval is pending or absent'
+Reject 'additional altered hash is refused' { $f=New-AdditionalFixture; $f.registry.entries[0].public_manifest_sha256='0'*64; Assert-AdditionalRegistry $f.registry $f.specs } 'SHA-256 mismatch'
+Reject 'additional altered public content is refused' { $f=New-AdditionalFixture; $f.registry.entries[0].public_manifest_json=$f.registry.entries[0].public_manifest_json.Replace('fixture.php','Fixture.php'); Assert-AdditionalRegistry $f.registry $f.specs } 'SHA-256 mismatch'
+Reject 'additional altered local fingerprint is refused' { $f=New-AdditionalFixture; $f.registry.entries[0].local_archive_sha256='0'*64; Assert-AdditionalRegistry $f.registry $f.specs } 'Local archive identity mismatch'
+Reject 'additional unexpected commit is refused' { $f=New-AdditionalFixture; $f.registry.entries[0].commit_sha='a'*40; Assert-AdditionalRegistry $f.registry $f.specs } 'SHA/tag mismatch'
+Reject 'synthetic pending additional registry is refused' { $f=New-AdditionalFixture; $f.registry.approval.status='pending'; Assert-AdditionalRegistry $f.registry $f.specs } 'approval is pending or absent'
 Accept 'push uses event before and after' {
     $s=Get-EventSelection @{before='a'*40;after='b'*40;deleted=$false} 'push'
     Assert-Ci ($s.base -ceq ('a'*40) -and $s.head -ceq ('b'*40)) 'Wrong push range.'
@@ -55,6 +75,47 @@ Reject 'duplicate result blocks final success' { Assert-ResultCoverage @(@{sha='
 Reject 'skipped mandatory test blocks final success' { Assert-ResultCoverage @(@{sha='a'}) @(@{sha='a';status='passed';key='k';tests=1;skipped=1}) 'k' } 'Mandatory test result'
 Reject 'zero tests blocks final success' { Assert-ResultCoverage @(@{sha='a'}) @(@{sha='a';status='passed';key='k';tests=0;skipped=0}) 'k' } 'Mandatory test result'
 Reject 'stale proof key blocks result coverage' { Assert-ResultCoverage @(@{sha='a'}) @(@{sha='a';status='passed';key='old';tests=1;skipped=0}) 'k' } 'Mandatory test result'
+
+# Model a push with before=2.6.31 and only a non-checkpoint CI fix in the range.
+# Git responses are isolated fixtures; no repository object or tag is written.
+& {
+    $sha30='9f18f2b5f8d7c8c4c3ec44a374d18cb59d308534'
+    $sha31='80aa0fe89acabdfee6cd423edc663d0ffdec0320'
+    $fix='f'*40
+    $fixtureAdditional=@{entries=@(@{step='2.6.30';commit_sha=$sha30;tag='checkpoint/2.6.30'},@{step='2.6.31';commit_sha=$sha31;tag='checkpoint/2.6.31'})}
+    function Assert-Commit([string]$Sha) { Assert-Ci ($Sha -in @($sha30,$sha31)) 'Unexpected fixture commit.' }
+    function Is-Ancestor([string]$Ancestor,[string]$Head) { return ($Ancestor -in @($sha30,$sha31) -and $Head -ceq $fix) }
+    function Git-Text([string[]]$Arguments) {
+        switch ($Arguments[1]) { 'checkpoint/2.6.30^{}' { return $sha30 }; 'checkpoint/2.6.31^{}' { return $sha31 }; default { throw 'Unexpected fixture tag.' } }
+    }
+    function Check-Commit([string]$Sha,$Registry,$AdditionalRegistry) {
+        if ($Sha -ceq $fix) { return $null }
+        $entry=@($fixtureAdditional.entries | Where-Object { $_.commit_sha -ceq $Sha })
+        Assert-Ci ($entry.Count -eq 1) 'Unexpected fixture checkpoint.'
+        return @{sha=$Sha;step=$entry[0].step;manifest_sha256="hash-$($entry[0].step)";test_command='fixture'}
+    }
+    $selection=Get-EventSelection @{before=$sha31;after=$fix;deleted=$false} 'push'
+    $planned=@(Get-NewCheckpointPlan $selection @($fix) @{} $fixtureAdditional @())
+    Accept 'CI-only push schedules both attested ancestors once' {
+        Assert-Ci ($selection.base -ceq $sha31 -and $planned.Count -eq 2 -and @($planned | Where-Object { $_.sha -ceq $sha30 -and $_.step -ceq '2.6.30' }).Count -eq 1 -and @($planned | Where-Object { $_.sha -ceq $sha31 -and $_.step -ceq '2.6.31' }).Count -eq 1) 'Additional checkpoints were not planned exactly once.'
+        $dedup=@(Get-NewCheckpointPlan $selection @($fix,$sha31) @{} $fixtureAdditional @())
+        Assert-Ci ($dedup.Count -eq 2) 'Checkpoint in push range was duplicated.'
+    }
+    Accept 'CI-only push accepts both exact results' {
+        $actual=@($planned | ForEach-Object { @{sha=$_.sha;step=$_.step;manifest_sha256=$_.manifest_sha256;status='passed';key='k';tests=1;skipped=0} })
+        Assert-ResultCoverage $planned $actual 'k'
+    }
+    Reject 'CI-only push rejects incorrect checkpoint tag' {
+        $bad=@{entries=@(@{step='2.6.30';commit_sha=$sha30;tag='checkpoint/2.6.31'})}
+        Get-NewCheckpointPlan $selection @($fix) @{} $bad @()
+    } 'tag differs'
+    foreach ($missing in @($sha30,$sha31)) {
+        Reject "CI-only push rejects missing result $missing despite historical proof" {
+            $actual=@($planned | Where-Object { $_.sha -cne $missing } | ForEach-Object { @{sha=$_.sha;step=$_.step;manifest_sha256=$_.manifest_sha256;status='passed';key='k';tests=1;skipped=0} })
+            Assert-ResultCoverage $planned $actual 'k'
+        } 'Missing, duplicate'
+    }
+}
 
 # Real Git fixtures exist exclusively under the OS temporary directory when authorized.
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('checkpoint-ci-control-'+[guid]::NewGuid().ToString('N'))

@@ -77,9 +77,17 @@ SELECT pg_reload_conf();
         $sql += "CREATE DATABASE $database OWNER $role TEMPLATE template0 ENCODING 'UTF8';`n"
         $sql += "REVOKE CONNECT ON DATABASE $database FROM PUBLIC;`nGRANT CONNECT ON DATABASE $database TO $role;`n"
     }
+    # Separate database and least-privilege role for VTC; never reused by historical tests.
+    $vtcPassword=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    Write-Host "::add-mask::$vtcPassword"
+    [Environment]::SetEnvironmentVariable('CHECKPOINT_VTC_PG_PASSWORD',$vtcPassword,'Process')
+    if ($env:GITHUB_ENV) { "CHECKPOINT_VTC_PG_PASSWORD=$vtcPassword" | Add-Content -LiteralPath $env:GITHUB_ENV }
+    $sql += "CREATE ROLE checkpoint_vtc LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '$vtcPassword';`n"
+    $sql += "CREATE DATABASE checkpoint_vtc_disposable_ci OWNER checkpoint_vtc TEMPLATE template0 ENCODING 'UTF8';`n"
+    $sql += "REVOKE CONNECT ON DATABASE checkpoint_vtc_disposable_ci FROM PUBLIC;`nGRANT CONNECT ON DATABASE checkpoint_vtc_disposable_ci TO checkpoint_vtc;`n"
     $sql += @'
 DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM pg_authid WHERE rolname IN ('checkpoint_2626','checkpoint_2627','checkpoint_2628','checkpoint_2629','checkpoint_admin') AND (rolpassword IS NULL OR rolpassword NOT LIKE 'SCRAM-SHA-256$%'))
+    IF EXISTS (SELECT 1 FROM pg_authid WHERE rolname IN ('checkpoint_2626','checkpoint_2627','checkpoint_2628','checkpoint_2629','checkpoint_vtc','checkpoint_admin') AND (rolpassword IS NULL OR rolpassword NOT LIKE 'SCRAM-SHA-256$%'))
     THEN RAISE EXCEPTION 'Non-SCRAM role password refused'; END IF;
 END $$;
 '@

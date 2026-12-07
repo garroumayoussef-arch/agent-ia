@@ -1,0 +1,34 @@
+{
+    "schema_version":  2,
+    "purpose":  "public-checkpoint-reconciliation",
+    "provenance":  "projection-of-local-working-tree",
+    "approval":  {
+                     "status":  "approved",
+                     "operator":  "garroumayoussef-arch",
+                     "approved_at":  "2026-12-07T02:37:54+01:00",
+                     "reference":  "MAGARROU-ERP/attestation-2.6.30-2.6.31",
+                     "statement":  "Moi, garroumayoussef-arch, j’approuve la réconciliation rétrospective des checkpoints 2.6.30 et 2.6.31 avec leurs commits d’origine, ainsi que la publication des deux projections que j’ai examinées. Les manifestes d’origine proviennent de fichiers locaux non suivis. Mon attestation porte sur leur rapprochement avec les commits et sur les projections approuvées pour publication. Elle ne certifie ni la présence des manifestes au moment des commits ni la réussite des tests."
+                 },
+    "entries":  [
+                    {
+                        "step":  "2.6.30",
+                        "commit_sha":  "9f18f2b5f8d7c8c4c3ec44a374d18cb59d308534",
+                        "tag":  "checkpoint/2.6.30",
+                        "local_archive_byte_length":  11489,
+                        "local_archive_sha256":  "46327674aa50e0c4ac88a6b0ff62533c386a9ccb0916d5700ed3a29ef1cacf46",
+                        "public_manifest_byte_length":  1165,
+                        "public_manifest_sha256":  "369aee94421f5c4cc39f254738dc9c028f8a74138dfe02af9798fffe88339be3",
+                        "public_manifest_json":  "{\"step\":\"2.6.30\",\"depends_on\":\"2.6.29\",\"locked\":false,\"allowed_paths\":[\"app/Filament/Resources/Products/Schemas/ProductForm.php\",\"app/Filament/Resources/Products/Schemas/ProductAttributeReadOnlySection.php\",\"resources/views/filament/products/attribute-read-only-section.blade.php\",\"tests/Feature/ProductAttributeReadOnlyDisplayTest.php\"],\"test_command\":\"php -d memory_limit=512M vendor/bin/phpunit --do-not-cache-result --filter=\\\"ProductAttributeReadOnlyDisplayTest|ProductVariantAttributeDirectWriteTest|ProductVariantAttributeDirectWritePostgresTest|ProductAttributeDirectWriteTest|ProductAttributeDirectWritePostgresTest|AttributeApplicabilityFoundationTest|AttributeApplicabilityPostgresFoundationTest|Tier1AttributeFoundationTest|AttributeDefinitionSeederTest|AttributeDualWriteTest|AttributeCrossCheckTest|AttributeBackfillTest|ProductAttributeFormCharacterizationTest|ProductTailleActivityGuardTest|AttributeMirrorTransverseDisplayTest|InvoiceVariantDescriptionAttributeTest|ProductVariantResourceTest|StockMovementTest|StockMovementWarehouseTest|RoleBasedAuthorizationTest|AttributeDirectFieldPreparationTest|AttributeDirectFieldPreparationPostgresTest\\\"\"}"
+                    },
+                    {
+                        "step":  "2.6.31",
+                        "commit_sha":  "80aa0fe89acabdfee6cd423edc663d0ffdec0320",
+                        "tag":  "checkpoint/2.6.31",
+                        "local_archive_byte_length":  4180,
+                        "local_archive_sha256":  "a8b4bf7c56a88cc07a50684d02ec89e71649416a05959cf21bbd750ca34eba88",
+                        "public_manifest_byte_length":  2067,
+                        "public_manifest_sha256":  "efdbc219d66042c05d7d575d6a951c81415cfe8a4cb40e818e6cb854ee72cac1",
+                        "public_manifest_json":  "{\"step\":\"2.6.31\",\"depends_on\":\"2.6.30\",\"locked\":false,\"allowed_paths\":[\"app/Filament/Resources/VtcRides/Pages/Concerns/HasVtcRideWorkflowActions.php\",\"app/Filament/Resources/VtcRides/Pages/CreateVtcRide.php\",\"app/Filament/Resources/VtcRides/Pages/EditVtcRide.php\",\"app/Filament/Resources/VtcRides/Pages/ViewVtcRide.php\",\"app/Filament/Resources/VtcRides/Schemas/VtcRideForm.php\",\"app/Filament/Resources/VtcRides/Schemas/VtcRideInfolist.php\",\"app/Filament/Resources/VtcRides/VtcRideResource.php\",\"app/Http/Controllers/VtcInvoiceController.php\",\"app/Http/Controllers/VtcQuotationController.php\",\"app/Mail/VtcInvoiceMail.php\",\"app/Mail/VtcQuotationMail.php\",\"app/Models/Invoice.php\",\"app/Models/VtcQuotation.php\",\"app/Models/VtcRide.php\",\"app/Services/VtcInvoiceSender.php\",\"app/Services/VtcRoadRouting.php\",\"app/Support/VtcRoadFare.php\",\"config/services.php\",\"database/migrations/2026_12_05_000001_add_destination_to_vtc_rides_table.php\",\"database/migrations/2026_12_05_000002_create_vtc_quotations.php\",\"database/migrations/2026_12_05_000003_add_vtc_quotation_to_invoices.php\",\"database/migrations/2026_12_05_000004_add_customer_contact_to_vtc_rides.php\",\"database/migrations/2026_12_05_000005_add_pickup_address_to_vtc_rides.php\",\"database/migrations/2026_12_05_000006_add_demo_route_to_vtc_rides.php\",\"database/migrations/2026_12_05_000007_create_vtc_quotation_acceptances.php\",\"database/migrations/2026_12_05_000008_add_road_distance_to_vtc_rides.php\",\"database/migrations/2026_12_05_000009_add_customer_city_country_to_vtc_rides.php\",\"database/migrations/2026_12_05_000010_create_vtc_invoice_send_requests.php\",\"resources/views/emails/vtc-invoice.blade.php\",\"resources/views/emails/vtc-quotation.blade.php\",\"resources/views/vtc-quotations/pdf.blade.php\",\"resources/views/vtc-rides/receipt.blade.php\",\"routes/web.php\",\"tests/Feature/VtcDemoRouteTest.php\",\"tests/Feature/VtcDriverCreationTest.php\",\"tests/Feature/VtcQuotationTest.php\",\"tests/Feature/VtcRoadRoutingTest.php\",\"tests/Unit/VtcRoadFareTest.php\"],\"test_command\":\"ci-adapter:checkpoints/ci/Run-Vtc2631.ps1\"}"
+                    }
+                ]
+}

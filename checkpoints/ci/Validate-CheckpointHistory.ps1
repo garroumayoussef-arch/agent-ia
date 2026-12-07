@@ -104,6 +104,46 @@ function Assert-HistoricalApproval($Registry) {
     Assert-Ci ([DateTimeOffset]::TryParse($Registry.approval.approved_at, [ref]$date)) 'Invalid approval date.'
     Assert-Ci ($Registry.historical_authenticity -ceq 'operator-attested') 'Retrospective provenance must be explicitly attested.'
 }
+function Get-AdditionalSpecification {
+    return @(
+        @{step='2.6.30';sha='9f18f2b5f8d7c8c4c3ec44a374d18cb59d308534';bytes=11489;hash='46327674aa50e0c4ac88a6b0ff62533c386a9ccb0916d5700ed3a29ef1cacf46';publicBytes=1165;publicHash='369aee94421f5c4cc39f254738dc9c028f8a74138dfe02af9798fffe88339be3';depends='2.6.29'},
+        @{step='2.6.31';sha='80aa0fe89acabdfee6cd423edc663d0ffdec0320';bytes=4180;hash='a8b4bf7c56a88cc07a50684d02ec89e71649416a05959cf21bbd750ca34eba88';publicBytes=2067;publicHash='efdbc219d66042c05d7d575d6a951c81415cfe8a4cb40e818e6cb854ee72cac1';depends='2.6.30'}
+    )
+}
+function Assert-AdditionalRegistry($Registry, [array]$Specification) {
+    Assert-Ci ($Registry.schema_version -eq 2 -and $Registry.purpose -ceq 'public-checkpoint-reconciliation' -and $Registry.provenance -ceq 'projection-of-local-working-tree') 'Invalid additional reconciliation schema.'
+    Assert-Ci ((@($Registry.Keys | Sort-Object) -join ',') -ceq 'approval,entries,provenance,purpose,schema_version') 'Unexpected additional registry field.'
+    Assert-Ci ($Registry.entries.Count -eq $Specification.Count -and $Specification.Count -eq 2) 'Exactly two additional entries are required.'
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $Registry.entries) {
+        Assert-Ci ($seen.Add($entry.step)) 'Duplicate additional checkpoint.'
+        $matches = @($Specification | Where-Object { $_.step -ceq $entry.step })
+        Assert-Ci ($matches.Count -eq 1) 'Unknown additional checkpoint.'
+        $spec = $matches[0]
+        Assert-Ci ($entry.commit_sha -ceq $spec.sha -and $entry.tag -ceq "checkpoint/$($spec.step)") 'Additional SHA/tag mismatch.'
+        Assert-Ci ((@($entry.Keys | Sort-Object) -join ',') -ceq ((@('step','commit_sha','tag','local_archive_byte_length','local_archive_sha256','public_manifest_byte_length','public_manifest_sha256','public_manifest_json') | Sort-Object) -join ',')) 'Unexpected additional registry field.'
+        Assert-Ci ($entry.local_archive_byte_length -eq $spec.bytes -and $entry.local_archive_sha256 -ceq $spec.hash) 'Local archive identity mismatch.'
+        $bytes = [Text.UTF8Encoding]::new($false,$true).GetBytes($entry.public_manifest_json)
+        Assert-Ci ($entry.public_manifest_byte_length -eq $spec.publicBytes -and $bytes.Length -eq $spec.publicBytes) 'Public projection length mismatch.'
+        Assert-Ci ($entry.public_manifest_sha256 -ceq $spec.publicHash -and (Get-ByteHash $bytes) -ceq $spec.publicHash) 'Public projection SHA-256 mismatch.'
+        $manifest = Read-CiJson ([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
+        Assert-Ci ((@($manifest.Keys | Sort-Object) -join ',') -ceq 'allowed_paths,depends_on,locked,step,test_command') 'Unexpected public manifest field.'
+        Assert-Ci ($manifest.step -ceq $spec.step -and $manifest.depends_on -ceq $spec.depends) 'Additional manifest step/dependency mismatch.'
+        Assert-Ci ($manifest.locked -eq $false -and $manifest.allowed_paths -is [array] -and $manifest.allowed_paths.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($manifest.test_command)) 'Invalid public manifest contract.'
+    }
+    Assert-Ci ($Registry.Contains('approval') -and $Registry.approval -is [System.Collections.IDictionary] -and $Registry.approval.Contains('status') -and $Registry.approval.status -ceq 'approved') 'Additional reconciliation approval is pending or absent.'
+    Assert-Ci ((@($Registry.approval.Keys | Sort-Object) -join ',') -ceq 'approved_at,operator,reference,statement,status') 'Unexpected additional approval field.'
+    foreach ($key in @('operator','approved_at','reference','statement')) {
+        Assert-Ci ($Registry.approval.Contains($key) -and -not [string]::IsNullOrWhiteSpace($Registry.approval[$key])) "Additional human approval lacks $key."
+    }
+    $date = [DateTimeOffset]::MinValue
+    Assert-Ci ([DateTimeOffset]::TryParse($Registry.approval.approved_at, [ref]$date)) 'Invalid additional approval date.'
+}
+function Read-AdditionalRegistry([byte[]]$Bytes) {
+    $registry = Read-CiJson ([Text.UTF8Encoding]::new($false,$true).GetString($Bytes))
+    Assert-AdditionalRegistry $registry @(Get-AdditionalSpecification)
+    return $registry
+}
 function Get-EventSelection($Event, [string]$Name) {
     if ($Name -eq 'push') {
         if ($Event.deleted -eq $true) { return @{deleted=$true;base=$null;head=$null} }
@@ -125,12 +165,25 @@ function Is-Ancestor([string]$Ancestor, [string]$Head) {
     # merge-base itself must succeed; distinguish non-ancestry from missing objects.
     return (Git-Text @('merge-base',$Ancestor,$Head)) -ceq $Ancestor
 }
-function Get-Manifest([string]$Sha, [string]$Step, $Registry) {
+function Get-Manifest([string]$Sha, [string]$Step, $Registry, $AdditionalRegistry = $null) {
     Assert-Ci ($Step -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') 'Unsafe checkpoint identifier.'
     $path = "checkpoints/steps/$Step.json"
     $tree = Git-Text @('ls-tree',$Sha,'--',$path)
     $historical = @($Registry.entries | Where-Object { $_.commit_sha -ceq $Sha -and $_.step -ceq $Step })
     if ($historical.Count -eq 1) { Assert-HistoricalApproval $Registry }
+    if ($null -ne $AdditionalRegistry) {
+        Assert-AdditionalRegistry $AdditionalRegistry @(Get-AdditionalSpecification)
+        $additional = @($AdditionalRegistry.entries | Where-Object { $_.commit_sha -ceq $Sha -and $_.step -ceq $Step })
+        if ($additional.Count -eq 1) {
+            if ($tree) {
+                Assert-Ci ($tree -cmatch '^100644 blob ') 'Manifest must be a regular Git file.'
+                $original = Invoke-CiNative 'git' @('show',"${Sha}:$path") $script:Repository
+                Assert-Ci ((Get-ByteHash $original) -ceq $additional[0].local_archive_sha256) 'Git manifest differs from local archive identity.'
+            }
+            $manifest = Read-CiJson $additional[0].public_manifest_json
+            return @{manifest=$manifest;source='approved-public-projection';hash=$additional[0].public_manifest_sha256}
+        }
+    }
     if ($tree) {
         Assert-Ci ($tree -cmatch '^100644 blob ') 'Manifest must be a regular Git file.'
         $bytes = Invoke-CiNative 'git' @('show',"${Sha}:$path") $script:Repository
@@ -147,13 +200,13 @@ function Get-Manifest([string]$Sha, [string]$Step, $Registry) {
     Assert-Ci (-not [string]::IsNullOrWhiteSpace($manifest.test_command)) 'Committed checkpoint has no mandatory test command.'
     return @{manifest=$manifest;source=$source;hash=(Get-ByteHash $bytes)}
 }
-function Check-Commit([string]$Sha, $Registry) {
+function Check-Commit([string]$Sha, $Registry, $AdditionalRegistry = $null) {
     $message = Git-Text @('log','-1','--format=%s',$Sha)
     if ($message -cnotmatch '^checkpoint\(step-([A-Za-z0-9][A-Za-z0-9._-]{0,79})\):\s+.+') {
         Assert-Ci ($message -cnotmatch '^checkpoint\(') 'Malformed checkpoint commit message.'
         return $null
     }
-    $step = $Matches[1]; $resolved = Get-Manifest $Sha $step $Registry
+    $step = $Matches[1]; $resolved = Get-Manifest $Sha $step $Registry $AdditionalRegistry
     $parents = (Git-Text @('rev-list','--parents','-n','1',$Sha)).Split(' ')
     Assert-Ci ($parents.Count -le 2) 'Merge checkpoint commits require an explicitly reviewed validation policy.'
     $changed = (Git-Text @('diff-tree','--root','--no-commit-id','--name-only','-r','--no-renames',$Sha)) -split "`n"
@@ -170,6 +223,28 @@ function Check-Commit([string]$Sha, $Registry) {
     $conflicts = Invoke-CiNative 'git' @('grep','-n','-E','^(<<<<<<< |>>>>>>> |=======$)',$Sha,'--','.') $script:Repository @(0,1)
     Assert-Ci ($conflicts.Length -eq 0) "Conflict marker in committed tree at $Sha."
     return @{sha=$Sha;step=$step;source=$resolved.source;manifest_sha256=$resolved.hash;test_command=$resolved.manifest.test_command}
+}
+function Get-NewCheckpointPlan($Selection, [array]$Commits, $Registry, $AdditionalRegistry, [array]$Historical) {
+    if ($Selection.deleted) { return @() }
+    $scheduled = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $result = [Collections.Generic.List[object]]::new()
+    foreach ($entry in $AdditionalRegistry.entries) {
+        Assert-Commit $entry.commit_sha
+        if (Is-Ancestor $entry.commit_sha $Selection.head) {
+            Assert-Ci ((Git-Text @('rev-parse',"$($entry.tag)^{}")) -ceq $entry.commit_sha) 'Additional checkpoint tag differs.'
+            $checked = Check-Commit $entry.commit_sha $Registry $AdditionalRegistry
+            Assert-Ci ($null -ne $checked -and $checked.sha -ceq $entry.commit_sha -and $checked.step -ceq $entry.step) 'Additional checkpoint commit/step mismatch.'
+            Assert-Ci ($scheduled.Add($checked.sha)) 'Duplicate additional checkpoint.'
+            $result.Add($checked)
+        }
+    }
+    foreach ($sha in $Commits) {
+        $checked = Check-Commit $sha $Registry $AdditionalRegistry
+        if ($null -ne $checked -and $checked.sha -notin @($Historical | ForEach-Object { $_.sha }) -and $scheduled.Add($checked.sha)) {
+            $result.Add($checked)
+        }
+    }
+    return $result.ToArray()
 }
 function Get-RuntimeProfile {
     Assert-Ci ($env:CHECKPOINT_PWSH_VERSION -match '^7\.\d+\.\d+$' -and $PSVersionTable.PSVersion.ToString() -ceq $env:CHECKPOINT_PWSH_VERSION) 'PowerShell exact version is not configured or differs.'
@@ -242,6 +317,7 @@ $script:OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 Assert-Ci ($script:OutputDirectory.StartsWith([IO.Path]::GetFullPath($env:RUNNER_TEMP) + [IO.Path]::DirectorySeparatorChar) -or $script:OutputDirectory -ceq [IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'CI output must be inside RUNNER_TEMP.'
 $null = [IO.Directory]::CreateDirectory($script:OutputDirectory)
 $registry = Read-Registry ([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../reconciliation/2.6.26-2.6.29.json')))
+$additionalRegistry = Read-AdditionalRegistry ([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../reconciliation/2.6.30-2.6.31.draft.json')))
 
 if ($Mode -eq 'Plan') {
     $event = Read-CiJson ([IO.File]::ReadAllText($env:GITHUB_EVENT_PATH))
@@ -257,10 +333,7 @@ if ($Mode -eq 'Plan') {
                 $historical += Check-Commit $entry.commit_sha $registry
             }
         }
-        foreach ($sha in $commits) {
-            $checked = Check-Commit $sha $registry
-            if ($null -ne $checked -and $checked.sha -notin @($historical | ForEach-Object { $_.sha })) { $new += $checked }
-        }
+        $new = @(Get-NewCheckpointPlan $selection $commits $registry $additionalRegistry $historical)
     }
     $profile = Get-RuntimeProfile
     $head = if ($selection.deleted) { Git-Text @('rev-parse','HEAD') } else { $selection.head }
@@ -284,14 +357,18 @@ if ($Mode -eq 'Run') {
     Assert-Commit $Commit
     $items = @(@($plan.replay) + @($plan.new) | Where-Object { $_.sha -ceq $Commit })
     Assert-Ci ($items.Count -eq 1) 'Checkpoint is not scheduled exactly once.'
-    $item = $items[0]; $checked = Check-Commit $Commit $registry
+    $item = $items[0]; $checked = Check-Commit $Commit $registry $additionalRegistry
     Assert-Ci ($checked.manifest_sha256 -ceq $item.manifest_sha256 -and $checked.test_command -ceq $item.test_command) 'Scheduled contract changed.'
     $profile = Get-RuntimeProfile
     Assert-Ci ((ConvertTo-Json $profile -Compress -Depth 10) -ceq (ConvertTo-Json $plan.profile -Compress -Depth 10)) 'Runtime differs from planning environment.'
     # Only the currently supported official PHPUnit command grammar is executable.
     # Unknown commands block, rather than invoking arbitrary manifest shell code.
-    Assert-Ci ($item.test_command -cmatch '^php -d memory_limit=512M vendor/bin/phpunit --do-not-cache-result --filter="([A-Za-z0-9_|]+)"$') 'Unsupported mandatory test command; explicit adapter required.'
-    $filter = $Matches[1]
+    $vtc = $item.step -ceq '2.6.31' -and $Commit -ceq '80aa0fe89acabdfee6cd423edc663d0ffdec0320'
+    $filter = ''
+    if (-not $vtc) {
+        Assert-Ci ($item.test_command -cmatch '^php -d memory_limit=512M vendor/bin/phpunit --do-not-cache-result --filter="([A-Za-z0-9_|]+)"$') 'Unsupported mandatory test command; explicit adapter required.'
+        $filter = $Matches[1]
+    }
     $scratch = Join-Path $OutputDirectory "source-$Commit"
     Assert-Ci (-not (Test-Path -LiteralPath $scratch)) 'Scratch source already exists.'
     $null = [IO.Directory]::CreateDirectory($scratch)
@@ -311,6 +388,14 @@ if ($Mode -eq 'Run') {
     $runnerUid = [Text.Encoding]::UTF8.GetString((Invoke-CiNative 'id' @('-u') $scratch)).Trim()
     $runnerGid = [Text.Encoding]::UTF8.GetString((Invoke-CiNative 'id' @('-g') $scratch)).Trim()
     Assert-Ci ($runnerUid -cmatch '^[1-9][0-9]*$' -and $runnerGid -cmatch '^[1-9][0-9]*$') 'PHPUnit requires a non-root runner UID/GID.'
+    if ($vtc) {
+        $count = & (Join-Path $PSScriptRoot 'Run-Vtc2631.ps1') -Source $scratch -OutputDirectory $OutputDirectory -NamespacePid $env:CHECKPOINT_PG_NET_PID -RunnerUid $runnerUid -RunnerGid $runnerGid
+        Assert-Ci ($count -is [int] -and $count -gt 0) 'VTC adapter returned no test count.'
+        & (Join-Path $PSScriptRoot 'Initialize-DisposablePostgres.ps1') -Mode VerifyEmpty
+        $result = @{sha=$Commit;step=$item.step;status='passed';tests=$count;skipped=0;key=$plan.key;manifest_sha256=$item.manifest_sha256;profile=$profile}
+        Write-CiJson (Join-Path $OutputDirectory "result-$Commit.json") $result
+        return
+    }
     $null = Invoke-CiNative 'sudo' @('-n','-E','nsenter','--target',$env:CHECKPOINT_PG_NET_PID,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath,'-d','memory_limit=512M','vendor/bin/phpunit','--do-not-cache-result',"--filter=$filter",'--fail-on-skipped','--fail-on-empty-test-suite','--log-junit',$junit) $scratch
     $settings = [Xml.XmlReaderSettings]::new(); $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit; $settings.XmlResolver = $null
     $reader = [Xml.XmlReader]::Create($junit,$settings)
