@@ -23,6 +23,27 @@ function Reject([string]$Name, [scriptblock]$Action, [string]$Expected) {
 function Fresh-Registry { return Read-Registry $script:original }
 function Registry-Bytes($Value) { return ,[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $Value -Depth 20 -Compress)) }
 
+# A PATH containing several executables must not influence the installed PHP choice.
+$phpFixture = Join-Path ([IO.Path]::GetTempPath()) ('checkpoint-php-selection-'+[guid]::NewGuid().ToString('N'))
+$savedPath=$env:PATH; $savedRunnerTemp=$env:RUNNER_TEMP; $savedPhp=$env:CHECKPOINT_CI_PHP
+try {
+    $builtDir=Join-Path $phpFixture 'checkpoint-php-8.5.8/install/bin'
+    $decoy1=Join-Path $phpFixture 'decoy1'; $decoy2=Join-Path $phpFixture 'decoy2'
+    foreach($dir in @($builtDir,$decoy1,$decoy2)) { $null=[IO.Directory]::CreateDirectory($dir); [IO.File]::WriteAllText((Join-Path $dir 'php'),'fixture') }
+    $env:RUNNER_TEMP=$phpFixture; $env:CHECKPOINT_CI_PHP=Join-Path $builtDir 'php'
+    $env:PATH=(@($decoy1,$builtDir,$decoy2) -join [IO.Path]::PathSeparator)
+    Accept 'multiple PHP paths select only installed binary' { Assert-Ci ((Get-CheckpointPhp) -ceq $env:CHECKPOINT_CI_PHP) 'Wrong PHP selected.' }
+    [IO.File]::Delete($env:CHECKPOINT_CI_PHP)
+    Reject 'missing installed PHP is refused' { Get-CheckpointPhp } 'PHP binary is missing or has an unexpected path'
+    [IO.File]::WriteAllText($env:CHECKPOINT_CI_PHP,'fixture')
+    Reject 'PATH decoy PHP is refused' { $env:CHECKPOINT_CI_PHP=Join-Path $decoy1 'php'; Get-CheckpointPhp } 'PHP binary is missing or has an unexpected path'
+} finally {
+    $env:PATH=$savedPath; $env:RUNNER_TEMP=$savedRunnerTemp; $env:CHECKPOINT_CI_PHP=$savedPhp
+    $resolved=[IO.Path]::GetFullPath($phpFixture); $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    Assert-Ci ($resolved.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($resolved).StartsWith('checkpoint-php-selection-')) 'Unsafe PHP fixture cleanup path.'
+    Remove-Item -LiteralPath $resolved -Recurse -Force
+}
+
 Accept 'four immutable archives decode with exact hashes' { $r=Fresh-Registry; Assert-Ci ($r.entries.Count -eq 4) 'Wrong registry size.' }
 Reject 'pending approval never authorizes historical use' { $r=Fresh-Registry; $r.approval=@{status='pending'}; Assert-HistoricalApproval $r } 'approval is pending'
 Reject 'approved label without attestation fails' { $r=Fresh-Registry; $r.approval=@{status='approved'}; Assert-HistoricalApproval $r } 'Human approval lacks'

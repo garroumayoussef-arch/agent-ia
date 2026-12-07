@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Outp
       [Parameter(Mandatory)][string]$NamespacePid, [Parameter(Mandatory)][string]$RunnerUid, [Parameter(Mandatory)][string]$RunnerGid)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Get-CheckpointPhp.ps1')
 function Require-Vtc([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 Require-Vtc ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') 'VTC requires a GitHub-hosted runner.'
 Require-Vtc ($NamespacePid -cmatch '^[0-9]+$' -and $RunnerUid -cmatch '^[1-9][0-9]*$' -and $RunnerGid -cmatch '^[1-9][0-9]*$') 'Invalid namespace or runner identity.'
@@ -15,8 +16,7 @@ $env:VTC_SOURCE=$Source; $env:VTC_WORK_DIR=$root
 $env:APP_ENV='testing'; $env:DB_URL=''; $env:MAIL_URL=''; $env:QUEUE_CONNECTION='sync'; $env:CACHE_STORE='array'; $env:SESSION_DRIVER='array'; $env:BCRYPT_ROUNDS='4'
 $env:MAIL_FROM_ADDRESS='vtc-test@example.test'; $env:MAIL_FROM_NAME='VTC TEST'; $env:VIEW_COMPILED_PATH=Join-Path $root 'views'
 $null=[IO.Directory]::CreateDirectory($env:VIEW_COMPILED_PATH)
-$php=(Get-Command php -CommandType Application).Source
-Require-Vtc ($php -ceq $env:CHECKPOINT_CI_PHP -and $php -ceq (Join-Path $env:RUNNER_TEMP 'checkpoint-php-8.5.8/install/bin/php')) 'VTC tests require the verified PHP binary.'
+$php=Get-CheckpointPhp
 $prefix=@('-n','-E','nsenter','--target',$NamespacePid,'--net',"--setgid=$RunnerGid","--setuid=$RunnerUid",'--',$php,'-d','memory_limit=512M')
 function Start-Vtc([string[]]$Arguments) {
     $info=[Diagnostics.ProcessStartInfo]::new(); $info.FileName='sudo'; $info.WorkingDirectory=$Source

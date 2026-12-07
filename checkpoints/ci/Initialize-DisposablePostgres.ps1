@@ -3,6 +3,7 @@
 param([ValidateSet('Initialize','VerifyEmpty')][string]$Mode = 'Initialize')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Get-CheckpointPhp.ps1')
 function Require-Pg([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 function Invoke-PgProcess([string]$File, [string[]]$Arguments, [string]$InputText = '') {
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -147,8 +148,7 @@ try {
 # A Docker published port yields the container's bridge IP in inet_server_addr().
 # Enter ONLY its network namespace, keeping host PHP/filesystem, so the existing
 # tests really see 127.0.0.1 on both client and server. No test guard is weakened.
-$phpPath = (Get-Command php -CommandType Application).Source
-Require-Pg ($phpPath -ceq $env:CHECKPOINT_CI_PHP -and $phpPath -ceq (Join-Path $env:RUNNER_TEMP 'checkpoint-php-8.5.8/install/bin/php')) 'PostgreSQL verification requires the verified PHP binary.'
+$phpPath = Get-CheckpointPhp
 $namespaceVersion = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath,'-r','echo PHP_VERSION;')
 Require-Pg ($namespaceVersion -ceq '8.5.8') 'PHP version inside the PostgreSQL namespace differs.'
 $null = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath) $php
