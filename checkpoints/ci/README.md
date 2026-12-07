@@ -61,7 +61,12 @@ de l'autorisation humaine pour le commit. Aucun nouveau checkpoint metier.
 ## Environnement a approuver avant activation
 
 Runner GitHub heberge `ubuntu-24.04`, PHP exactement `8.5.8` (version des logs
-historiques). Actions checkout 4.2.2, setup-php 2.35.5, upload-artifact 4.6.2
+historiques). Sur Linux, `Install-Php858-Linux.sh` verifie le SHA-256 de l'archive
+officielle avant de compiler dans `RUNNER_TEMP`, puis verifie le PHP construit,
+les extensions et Composer 2.10.2. Les processus dans le namespace PostgreSQL
+utilisent ce meme binaire absolu. Le job Windows conserve setup-php et sa demande
+PHP 8.5.8 ; les scripts de tests locaux n'imposent pas eux-memes cette version.
+Actions checkout 4.2.2, setup-php 2.35.5 sur Windows, upload-artifact 4.6.2
 et download-artifact 4.1.8 references par SHA. Pas de dependance frontend.
 
 Variables de depot a choisir et configurer par l'operateur:
@@ -69,7 +74,7 @@ Variables de depot a choisir et configurer par l'operateur:
 | Variable | Contrat |
 | --- | --- |
 | CHECKPOINT_PWSH_VERSION | `7.6.6` utilise localement; approbation et egalite avec le runner requises |
-| CHECKPOINT_COMPOSER_VERSION | Version exacte `2.x.y` |
+| CHECKPOINT_COMPOSER_VERSION | `2.10.2`, fixe dans le workflow |
 | CHECKPOINT_POSTGRES_IMAGE | Image officielle `postgres:16.N[-distro]@sha256:64hex` ou `17.N[-distro]`, version mineure et digest reels a approuver |
 
 Aucun numero ou digest non approuve n'est invente. Une variable absente,
@@ -234,7 +239,7 @@ Les telechargements et runners variables peuvent augmenter ces durees.
 ## Points bloquants actuels
 
 1. Approbation retrospective enregistree; elle n'autorise pas a elle seule les executions CI.
-2. Versions exactes pwsh/Composer et version/digest PostgreSQL non configures.
+2. PowerShell exact et version/digest PostgreSQL doivent etre configures ; Composer est fixe a 2.10.2.
 3. Controles locaux reussis: 27 scenarios de reconciliation sous PowerShell 7.6.6
    et 15 controles PostgreSQL simules apres correction de -NoEnumerate. Aucune
    execution reelle Linux/Docker/PostgreSQL ni certification de compatibilite CI reelle.
@@ -250,8 +255,8 @@ Les telechargements et runners variables peuvent augmenter ces durees.
 
 La reconciliation retrospective est deja approuvee. L'operateur doit encore
 approuver separement les versions et digest, le commit de maintenance et sa
-publication. Verifier PHP 8.5.8 disponible via l'action,
-Composer 2.x.y exact, PowerShell 7.6.6 exact et les extensions/locks historiques.
+publication. Verifier la compilation PHP 8.5.8 sur Linux et sa disponibilite
+via l'action Windows, Composer 2.10.2, PowerShell 7.6.6 exact et les extensions/locks historiques.
 Choisir une image officielle 16.N ou 17.N precise, verifier son digest publie et
 son architecture; renseigner les variables uniquement apres approbation.
 Verifier les quatre tags distants et SHA originaux, la protection de branche

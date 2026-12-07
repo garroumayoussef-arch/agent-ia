@@ -3,6 +3,7 @@
 param([ValidateSet('Initialize','VerifyEmpty')][string]$Mode = 'Initialize')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Get-CheckpointPhp.ps1')
 function Require-Pg([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 function Invoke-PgProcess([string]$File, [string[]]$Arguments, [string]$InputText = '') {
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -77,9 +78,17 @@ SELECT pg_reload_conf();
         $sql += "CREATE DATABASE $database OWNER $role TEMPLATE template0 ENCODING 'UTF8';`n"
         $sql += "REVOKE CONNECT ON DATABASE $database FROM PUBLIC;`nGRANT CONNECT ON DATABASE $database TO $role;`n"
     }
+    # Separate database and least-privilege role for VTC; never reused by historical tests.
+    $vtcPassword=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    Write-Host "::add-mask::$vtcPassword"
+    [Environment]::SetEnvironmentVariable('CHECKPOINT_VTC_PG_PASSWORD',$vtcPassword,'Process')
+    if ($env:GITHUB_ENV) { "CHECKPOINT_VTC_PG_PASSWORD=$vtcPassword" | Add-Content -LiteralPath $env:GITHUB_ENV }
+    $sql += "CREATE ROLE checkpoint_vtc LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '$vtcPassword';`n"
+    $sql += "CREATE DATABASE checkpoint_vtc_disposable_ci OWNER checkpoint_vtc TEMPLATE template0 ENCODING 'UTF8';`n"
+    $sql += "REVOKE CONNECT ON DATABASE checkpoint_vtc_disposable_ci FROM PUBLIC;`nGRANT CONNECT ON DATABASE checkpoint_vtc_disposable_ci TO checkpoint_vtc;`n"
     $sql += @'
 DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM pg_authid WHERE rolname IN ('checkpoint_2626','checkpoint_2627','checkpoint_2628','checkpoint_2629','checkpoint_admin') AND (rolpassword IS NULL OR rolpassword NOT LIKE 'SCRAM-SHA-256$%'))
+    IF EXISTS (SELECT 1 FROM pg_authid WHERE rolname IN ('checkpoint_2626','checkpoint_2627','checkpoint_2628','checkpoint_2629','checkpoint_vtc','checkpoint_admin') AND (rolpassword IS NULL OR rolpassword NOT LIKE 'SCRAM-SHA-256$%'))
     THEN RAISE EXCEPTION 'Non-SCRAM role password refused'; END IF;
 END $$;
 '@
@@ -139,6 +148,8 @@ try {
 # A Docker published port yields the container's bridge IP in inet_server_addr().
 # Enter ONLY its network namespace, keeping host PHP/filesystem, so the existing
 # tests really see 127.0.0.1 on both client and server. No test guard is weakened.
-$phpPath = (Get-Command php -CommandType Application).Source
+$phpPath = Get-CheckpointPhp
+$namespaceVersion = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath,'-r','echo PHP_VERSION;')
+Require-Pg ($namespaceVersion -ceq '8.5.8') 'PHP version inside the PostgreSQL namespace differs.'
 $null = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath) $php
 Write-Host 'Four disposable databases verified empty; non-root PHP and 20 mandatory authentication/isolation refusals verified.'
