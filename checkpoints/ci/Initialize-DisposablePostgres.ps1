@@ -5,29 +5,53 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Get-CheckpointPhp.ps1')
 function Require-Pg([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
-function Invoke-PgProcess([string]$File, [string[]]$Arguments, [string]$InputText = '') {
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName=$File; $info.UseShellExecute=$false
-    $info.RedirectStandardInput=$true; $info.RedirectStandardOutput=$true; $info.RedirectStandardError=$true
-    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
-    $process = [Diagnostics.Process]::new(); $process.StartInfo=$info
+function Invoke-PgProcess {
+    param(
+        [Parameter(Mandatory)][string]$Operation,
+        [Parameter(Mandatory)][string]$File,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [string]$InputText = ''
+    )
+    if ($Operation -cnotin @('PG_UID','PG_GID','PG_INSPECT','PG_BOOTSTRAP','PG_PHP_VERSION','PG_PDO_VERIFY')) { throw 'Disposable PostgreSQL invalid operation identifier.' }
+    $process = $null
+    $phase = 'LAUNCH'
     try {
-        Require-Pg ($process.Start()) 'Disposable PostgreSQL helper failed to start.'
+        $info = [Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=$File; $info.UseShellExecute=$false
+        $info.RedirectStandardInput=$true; $info.RedirectStandardOutput=$true; $info.RedirectStandardError=$true
+        foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+        $process = [Diagnostics.Process]::new(); $process.StartInfo=$info
+        if (-not $process.Start()) { throw 'start failed' }
+        $phase = 'EXECUTION'
         $stdout=$process.StandardOutput.ReadToEndAsync(); $stderr=$process.StandardError.ReadToEndAsync()
         $process.StandardInput.Write($InputText); $process.StandardInput.Close(); $process.WaitForExit()
         $output=$stdout.GetAwaiter().GetResult(); $null=$stderr.GetAwaiter().GetResult()
-        Require-Pg ($process.ExitCode -eq 0) 'Disposable PostgreSQL operation failed; raw details withheld.'
+        if ($process.ExitCode -ne 0) {
+            $code = [int]$process.ExitCode
+            $phase = 'NONZERO'
+            throw 'nonzero exit'
+        }
         return $output
-    } finally { $process.Dispose() }
+    } catch {
+        if ($phase -ceq 'NONZERO') {
+            throw "Disposable PostgreSQL operation=$Operation category=NONZERO exit=$code; raw details withheld."
+        }
+        if ($phase -ceq 'LAUNCH') {
+            throw "Disposable PostgreSQL operation=$Operation category=LAUNCH; raw details withheld."
+        }
+        throw "Disposable PostgreSQL operation=$Operation category=EXECUTION; raw details withheld."
+    } finally {
+        if ($null -ne $process) { try { $process.Dispose() } catch { throw 'Disposable PostgreSQL process cleanup failed; raw details withheld.' } }
+    }
 }
 Require-Pg ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') 'Only GitHub-hosted disposable runners are permitted.'
 Require-Pg ($env:CHECKPOINT_PG_SERVICE_ID -cmatch '^[0-9a-f]{12,64}$') 'Missing disposable service container identity.'
 Require-Pg ($env:GITHUB_RUN_ID -cmatch '^[0-9]+$') 'Invalid CI run identity.'
 Require-Pg ($env:CHECKPOINT_POSTGRES_IMAGE -cmatch '^postgres:(?:16|17)\.[0-9]+(?:-[a-z0-9.-]+)?@sha256:[0-9a-f]{64}$') 'Exact PostgreSQL 16/17 version and digest are required.'
-$runnerUid = (Invoke-PgProcess 'id' @('-u')).Trim()
-$runnerGid = (Invoke-PgProcess 'id' @('-g')).Trim()
+$runnerUid = (Invoke-PgProcess 'PG_UID' 'id' @('-u')).Trim()
+$runnerGid = (Invoke-PgProcess 'PG_GID' 'id' @('-g')).Trim()
 Require-Pg ($runnerUid -cmatch '^[1-9][0-9]*$' -and $runnerGid -cmatch '^[1-9][0-9]*$') 'A non-root runner UID/GID is required.'
-$inspection = Invoke-PgProcess 'docker' @('inspect',$env:CHECKPOINT_PG_SERVICE_ID)
+$inspection = Invoke-PgProcess 'PG_INSPECT' 'docker' @('inspect',$env:CHECKPOINT_PG_SERVICE_ID)
 $container = (ConvertFrom-Json $inspection -AsHashtable -NoEnumerate)[0]
 Require-Pg ($container.State.Running -eq $true -and $container.Config.Image -ceq $env:CHECKPOINT_POSTGRES_IMAGE) 'Unexpected PostgreSQL service.'
 Require-Pg ($container.Config.Labels['magarrou.checkpoint.disposable'] -ceq 'true' -and $container.Config.Labels['magarrou.checkpoint.run'] -ceq $env:GITHUB_RUN_ID) 'Container does not belong to this disposable CI run.'
@@ -93,7 +117,7 @@ DO $$ BEGIN
 END $$;
 '@
     # Constant shell program; password stays in the container environment, never argv.
-    $null = Invoke-PgProcess 'docker' @('exec','-i',$env:CHECKPOINT_PG_SERVICE_ID,'sh','-c','PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -v ON_ERROR_STOP=1 -U checkpoint_admin -d postgres') $sql
+    $null = Invoke-PgProcess 'PG_BOOTSTRAP' 'docker' @('exec','-i',$env:CHECKPOINT_PG_SERVICE_ID,'sh','-c','PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -v ON_ERROR_STOP=1 -U checkpoint_admin -d postgres') $sql
     $adminPassword = $null
 }
 # Host-side PDO verification matches the immutable test contracts, including TCP identity.
@@ -149,7 +173,7 @@ try {
 # Enter ONLY its network namespace, keeping host PHP/filesystem, so the existing
 # tests really see 127.0.0.1 on both client and server. No test guard is weakened.
 $phpPath = Get-CheckpointPhp
-$namespaceVersion = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath,'-r','echo PHP_VERSION;')
+$namespaceVersion = Invoke-PgProcess 'PG_PHP_VERSION' 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath,'-r','echo PHP_VERSION;')
 Require-Pg ($namespaceVersion -ceq '8.5.8') 'PHP version inside the PostgreSQL namespace differs.'
-$null = Invoke-PgProcess 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath) $php
+$null = Invoke-PgProcess 'PG_PDO_VERIFY' 'sudo' @('-n','-E','nsenter','--target',$namespacePid,'--net',"--setgid=$runnerGid","--setuid=$runnerUid",'--',$phpPath) $php
 Write-Host 'Four disposable databases verified empty; non-root PHP and 20 mandatory authentication/isolation refusals verified.'

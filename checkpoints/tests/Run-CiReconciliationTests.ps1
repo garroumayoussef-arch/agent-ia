@@ -1,8 +1,51 @@
 # Isolated control tests. No application, network or database; not run during preparation.
 [CmdletBinding()]
-param()
+param([switch]$PgDiagnosticOnly)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($PgDiagnosticOnly) {
+    $source = Join-Path $PSScriptRoot '../ci/Initialize-DisposablePostgres.ps1'
+    $tokens = $null; $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -ne 0) { throw 'Production parser failure.' }
+    $definitions = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-PgProcess' }, $true))
+    if ($definitions.Count -ne 1) { throw 'Expected one diagnostic function.' }
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+    $executable = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $ids = @('PG_UID','PG_GID','PG_INSPECT','PG_BOOTSTRAP','PG_PHP_VERSION','PG_PDO_VERIFY')
+    $secret = 'fixture_sensitive_7f39a'
+    function Assert-PgFixture([bool]$Condition, [string]$Label) {
+        if (-not $Condition) { throw "Diagnostic fixture failed: $Label" }
+    }
+    function Invoke-PgFailureFixture([scriptblock]$Action, [string]$Expected) {
+        $caught = $null; $other = @()
+        try { $other = @(& $Action *>&1) } catch { $caught = $_ }
+        Assert-PgFixture ($null -ne $caught) 'expected failure'
+        $rendered = ($caught | Format-List * -Force | Out-String) + ($other | Out-String)
+        Assert-PgFixture (-not $rendered.Contains($secret)) 'sensitive value leaked'
+        Assert-PgFixture ($caught.Exception.Message -ceq $Expected) 'unexpected diagnostic'
+    }
+    function Encoded-PgFixture([string]$Code) {
+        return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Code))
+    }
+    $successCode = Encoded-PgFixture "[Console]::Out.Write('PG_FIXTURE_OK')"
+    foreach ($id in $ids) {
+        $output = Invoke-PgProcess $id $executable @('-NoProfile','-NonInteractive','-EncodedCommand',$successCode)
+        Assert-PgFixture ($output -ceq 'PG_FIXTURE_OK') 'successful output'
+    }
+    foreach ($bad in @('PG_UNKNOWN','pg_uid',("PG_"+$secret))) {
+        Invoke-PgFailureFixture { Invoke-PgProcess $bad $executable @('-NoProfile') } 'Disposable PostgreSQL invalid operation identifier.'
+    }
+    $missing = Join-Path ([IO.Path]::GetTempPath()) ('missing-pg-fixture-' + [guid]::NewGuid().ToString('N'))
+    Invoke-PgFailureFixture { Invoke-PgProcess 'PG_UID' $missing @($secret) $secret } 'Disposable PostgreSQL operation=PG_UID category=LAUNCH; raw details withheld.'
+    foreach ($code in @(1,7,23)) {
+        $child = Encoded-PgFixture "[Console]::Out.Write('$secret'); [Console]::Error.Write('$secret'); exit $code"
+        $expected = "Disposable PostgreSQL operation=PG_PDO_VERIFY category=NONZERO exit=$code; raw details withheld."
+        Invoke-PgFailureFixture { Invoke-PgProcess 'PG_PDO_VERIFY' $executable @('-NoProfile','-NonInteractive','-EncodedCommand',$child,$secret) $secret } $expected
+    }
+    Write-Host 'Targeted subprocess diagnostic fixtures passed.'
+    return
+}
 . (Join-Path $PSScriptRoot '../ci/Validate-CheckpointHistory.ps1') -Mode Library
 $validator = Join-Path $PSScriptRoot '../ci/Validate-CheckpointHistory.ps1'
 $registryPath = Join-Path $PSScriptRoot '../reconciliation/2.6.26-2.6.29.json'

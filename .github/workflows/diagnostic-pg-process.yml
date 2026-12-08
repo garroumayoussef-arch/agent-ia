@@ -1,0 +1,36 @@
+name: diagnostic-pg-process
+
+on:
+  pull_request:
+    branches:
+      - avant-claude
+
+permissions:
+  contents: read
+
+jobs:
+  targeted-diagnostic:
+    if: github.event.pull_request.head.ref == 'fix/ci-pg-diagnostic-tests' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check approved PowerShell version
+        shell: pwsh
+        env:
+          EXPECTED_PWSH: ${{ vars.CHECKPOINT_PWSH_VERSION }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_PWSH -notmatch '^7\.\d+\.\d+$' -or
+              $PSVersionTable.PSVersion.ToString() -cne $env:EXPECTED_PWSH) {
+            throw 'Approved PowerShell version is missing or differs.'
+          }
+      - name: Run targeted process diagnostic tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./checkpoints/tests/Run-CiReconciliationTests.ps1 -PgDiagnosticOnly
+          if (-not $?) { throw 'Targeted diagnostic tests failed.' }

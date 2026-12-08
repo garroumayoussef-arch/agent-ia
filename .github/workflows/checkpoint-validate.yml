@@ -85,7 +85,7 @@ jobs:
       - uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f
         with:
           php-version: '8.5.8'
-          extensions: pdo_sqlite, sqlite3, pdo_pgsql, mbstring, intl, dom, xml, curl, zip
+          extensions: pdo_sqlite, sqlite3, pdo_pgsql, mbstring, intl, dom, xml, curl, zip, fileinfo
           tools: composer:2.10.2
           coverage: none
       - name: Existing local hooks and checkpoint system in disposable Windows fixtures
@@ -93,6 +93,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:APP_KEY = 'base64:' + [Convert]::ToBase64String((1..32 | ForEach-Object { [byte]0 }))
+          php -r "if (!extension_loaded('fileinfo')) { fwrite(STDERR, 'Required PHP extension fileinfo is missing.' . PHP_EOL); exit(1); }"
+          if ($LASTEXITCODE -ne 0) { throw 'PHP fileinfo verification failed.' }
           composer install --no-interaction --prefer-dist --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'Composer installation failed.' }
           composer check-platform-reqs
