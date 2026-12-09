@@ -17,32 +17,162 @@ if ($PgDiagnosticOnly) {
     function Assert-PgFixture([bool]$Condition, [string]$Label) {
         if (-not $Condition) { throw "Diagnostic fixture failed: $Label" }
     }
-    function Invoke-PgFailureFixture([scriptblock]$Action, [string]$Expected) {
-        $caught = $null; $other = @()
-        try { $other = @(& $Action *>&1) } catch { $caught = $_ }
-        Assert-PgFixture ($null -ne $caught) 'expected failure'
+    function Invoke-PgFailureFixture(
+        [ValidateSet('REJECT_UNKNOWN','REJECT_CASE','REJECT_MARKER','LAUNCH','NONZERO_1','NONZERO_7','NONZERO_23')]
+        [string]$Scenario,
+        [scriptblock]$Action,
+        [string]$Expected
+    ) {
+        $caught = $null; $other = [System.Collections.Generic.List[object]]::new()
+        try { & $Action *>&1 | ForEach-Object { $other.Add($_) } } catch { $caught = $_ }
+        Assert-PgFixture ($other.Count -eq 0) "$Scenario unexpected output"
+        Assert-PgFixture ($null -ne $caught) "$Scenario expected failure"
         $rendered = ($caught | Format-List * -Force | Out-String) + ($other | Out-String)
-        Assert-PgFixture (-not $rendered.Contains($secret)) 'sensitive value leaked'
-        Assert-PgFixture ($caught.Exception.Message -ceq $Expected) 'unexpected diagnostic'
+        Assert-PgFixture (-not $rendered.Contains($secret)) "$Scenario sensitive value leaked"
+        if ($caught.Exception.Message -cne $Expected) {
+            $category = switch -CaseSensitive ($caught.Exception.Message) {
+                'Disposable PostgreSQL invalid operation identifier.' { 'REJECTION'; break }
+                'Disposable PostgreSQL operation=PG_UID category=LAUNCH; raw details withheld.' { 'LAUNCH_PG_UID'; break }
+                'Disposable PostgreSQL operation=PG_UID category=EXECUTION; raw details withheld.' { 'EXECUTION_PG_UID'; break }
+                'Disposable PostgreSQL operation=PG_PDO_VERIFY category=LAUNCH; raw details withheld.' { 'LAUNCH_PG_PDO_VERIFY'; break }
+                'Disposable PostgreSQL operation=PG_PDO_VERIFY category=EXECUTION; raw details withheld.' { 'EXECUTION_PG_PDO_VERIFY'; break }
+                'Disposable PostgreSQL operation=PG_PDO_VERIFY category=NONZERO exit=1; raw details withheld.' { 'NONZERO_1'; break }
+                'Disposable PostgreSQL operation=PG_PDO_VERIFY category=NONZERO exit=7; raw details withheld.' { 'NONZERO_7'; break }
+                'Disposable PostgreSQL operation=PG_PDO_VERIFY category=NONZERO exit=23; raw details withheld.' { 'NONZERO_23'; break }
+                'Disposable PostgreSQL operation=PG_PDO_VERIFY category=NONZERO exit=91; raw details withheld.' { 'NONZERO_91'; break }
+                'Disposable PostgreSQL operation=PG_PDO_VERIFY category=NONZERO exit=92; raw details withheld.' { 'NONZERO_92'; break }
+                default { 'OTHER' }
+            }
+            throw "Diagnostic fixture failed: $Scenario unexpected diagnostic category=$category"
+        }
     }
     function Encoded-PgFixture([string]$Code) {
         return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Code))
     }
-    $successCode = Encoded-PgFixture "[Console]::Out.Write('PG_FIXTURE_OK')"
+    $readFixture = '$read=[Console]::In.ReadToEndAsync(); if (-not $read.Wait(20000)) { exit 91 }; if ($read.GetAwaiter().GetResult() -cne ''fixture_sensitive_7f39a'') { exit 92 }; '
+    $successCode = Encoded-PgFixture ($readFixture + "[Console]::Out.Write('PG_FIXTURE_OK')")
     foreach ($id in $ids) {
-        $output = Invoke-PgProcess $id $executable @('-NoProfile','-NonInteractive','-EncodedCommand',$successCode)
+        $output = Invoke-PgProcess $id $executable @('-NoProfile','-NonInteractive','-EncodedCommand',$successCode) $secret
         Assert-PgFixture ($output -ceq 'PG_FIXTURE_OK') 'successful output'
     }
-    foreach ($bad in @('PG_UNKNOWN','pg_uid',("PG_"+$secret))) {
-        Invoke-PgFailureFixture { Invoke-PgProcess $bad $executable @('-NoProfile') } 'Disposable PostgreSQL invalid operation identifier.'
+    $rejections = @(
+        @{ Scenario='REJECT_UNKNOWN'; Value='PG_UNKNOWN' }
+        @{ Scenario='REJECT_CASE'; Value='pg_uid' }
+        @{ Scenario='REJECT_MARKER'; Value=("PG_"+$secret) }
+    )
+    foreach ($rejection in $rejections) {
+        $bad = $rejection.Value
+        Invoke-PgFailureFixture $rejection.Scenario { Invoke-PgProcess $bad $executable @('-NoProfile') } 'Disposable PostgreSQL invalid operation identifier.'
     }
     $missing = Join-Path ([IO.Path]::GetTempPath()) ('missing-pg-fixture-' + [guid]::NewGuid().ToString('N'))
-    Invoke-PgFailureFixture { Invoke-PgProcess 'PG_UID' $missing @($secret) $secret } 'Disposable PostgreSQL operation=PG_UID category=LAUNCH; raw details withheld.'
+    Invoke-PgFailureFixture 'LAUNCH' { Invoke-PgProcess 'PG_UID' $missing @($secret) $secret } 'Disposable PostgreSQL operation=PG_UID category=LAUNCH; raw details withheld.'
     foreach ($code in @(1,7,23)) {
-        $child = Encoded-PgFixture "[Console]::Out.Write('$secret'); [Console]::Error.Write('$secret'); exit $code"
+        $child = Encoded-PgFixture ($readFixture + "[Console]::Out.Write('$secret'); [Console]::Error.Write('$secret'); exit $code")
         $expected = "Disposable PostgreSQL operation=PG_PDO_VERIFY category=NONZERO exit=$code; raw details withheld."
-        Invoke-PgFailureFixture { Invoke-PgProcess 'PG_PDO_VERIFY' $executable @('-NoProfile','-NonInteractive','-EncodedCommand',$child,$secret) $secret } $expected
+        Invoke-PgFailureFixture "NONZERO_$code" { Invoke-PgProcess 'PG_PDO_VERIFY' $executable @('-NoProfile','-NonInteractive','-EncodedCommand',$child) $secret } $expected
     }
+    $simulationModule = New-Module -ScriptBlock {}
+    & $simulationModule {
+        param($simulationSource)
+        $ErrorActionPreference = 'Stop'
+        try {
+            $source=$simulationSource
+            $tokens=$null; $errors=$null
+            $ast=[System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
+            if ($errors.Count -ne 0) { throw 'Invalid source syntax.' }
+            $functions=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-PgProcess'},$true))
+            if ($functions.Count -ne 1) { throw 'Function missing or not unique.' }
+            $original=$functions[0].Extent.Text
+            $old='$process = [Diagnostics.Process]::new(); $process.StartInfo=$info'
+            $new='$process = New-FakeProcess; $process.StartInfo=$info'
+            if (([regex]::Matches($original,[regex]::Escape($old))).Count -ne 1) { throw 'Unexpected constructor.' }
+            $instrumented=$original.Replace($old,$new)
+            if (([regex]::Matches($instrumented,[regex]::Escape($new))).Count -ne 1 -or $instrumented.Replace($new,$old) -cne $original) { throw 'Substitution not reversible.' }
+            $it=$null; $ie=$null
+            $null=[Management.Automation.Language.Parser]::ParseInput($instrumented,[ref]$it,[ref]$ie)
+            if ($ie.Count -ne 0) { throw 'Invalid instrumented syntax.' }
+            . ([scriptblock]::Create($instrumented))
+            function New-FakeReader([string]$value, [string]$role) {
+                $reader=[pscustomobject]@{ Value=$value; Role=$role }
+                $reader | Add-Member ScriptMethod ReadToEndAsync { return $this }
+                $reader | Add-Member ScriptMethod GetAwaiter { return $this }
+                $reader | Add-Member ScriptMethod GetResult { $script:trace[$this.Role]++; return $this.Value }
+                return $reader
+            }
+            function New-FakeProcess {
+                $stdin=[pscustomobject]@{}
+                $stdin | Add-Member ScriptMethod Write {
+                    param($value)
+                    $script:trace.Write++
+                    if ($script:caseName -cin @('EXECUTION','EXECUTION_DISPOSE')) {
+                        $script:trace.WriteFailure++
+                        throw $script:primarySecret
+                    }
+                }
+                $stdin | Add-Member ScriptMethod Close { $script:trace.Close++ }
+                $process=[pscustomobject]@{ StartInfo=$null; StandardInput=$stdin; StandardOutput=(New-FakeReader $script:stdoutMarker 'Stdout'); StandardError=(New-FakeReader $script:stderrMarker 'Stderr'); ExitCode=0 }
+                if ($script:caseName -ceq 'NONZERO_DISPOSE') { $process.ExitCode=7 }
+                $process | Add-Member ScriptMethod Start {
+                    $script:trace.Start++
+                    if ($script:caseName -ceq 'LAUNCH_DISPOSE') {
+                        $script:trace.StartFailure++
+                        throw $script:primarySecret
+                    }
+                    $script:trace.StartSuccess++
+                    return $true
+                }
+                $process | Add-Member ScriptMethod WaitForExit { $script:trace.Wait++ }
+                $process | Add-Member ScriptMethod Dispose {
+                    $script:trace.Dispose++
+                    if ($script:caseName -cne 'EXECUTION') {
+                        $script:trace.DisposeFailure++
+                        throw $script:cleanupSecret
+                    }
+                }
+                return $process
+            }
+            $cases=@(
+                @{ Name='EXECUTION'; Expected='Disposable PostgreSQL operation=PG_BOOTSTRAP category=EXECUTION; raw details withheld.' }
+                @{ Name='SUCCESS_DISPOSE'; Expected='Disposable PostgreSQL process cleanup failed; raw details withheld.' }
+                @{ Name='LAUNCH_DISPOSE'; Expected='Disposable PostgreSQL operation=PG_BOOTSTRAP category=LAUNCH; raw details withheld. Cleanup failed; raw details withheld.' }
+                @{ Name='EXECUTION_DISPOSE'; Expected='Disposable PostgreSQL operation=PG_BOOTSTRAP category=EXECUTION; raw details withheld. Cleanup failed; raw details withheld.' }
+                @{ Name='NONZERO_DISPOSE'; Expected='Disposable PostgreSQL operation=PG_BOOTSTRAP category=NONZERO exit=7; raw details withheld. Cleanup failed; raw details withheld.' }
+            )
+            foreach ($case in $cases) {
+                $script:caseName=$case.Name
+                $script:trace=@{ Start=0; StartSuccess=0; StartFailure=0; Write=0; WriteFailure=0; Close=0; Wait=0; Stdout=0; Stderr=0; Dispose=0; DisposeFailure=0 }
+                $script:primarySecret='primary_'+[guid]::NewGuid().ToString('N')
+                $script:cleanupSecret='cleanup_'+[guid]::NewGuid().ToString('N')
+                $script:stdoutMarker='stdout_'+[guid]::NewGuid().ToString('N')
+                $script:stderrMarker='stderr_'+[guid]::NewGuid().ToString('N')
+                $argMarker='arg_'+[guid]::NewGuid().ToString('N')
+                $stdinMarker='stdin_'+[guid]::NewGuid().ToString('N')
+                $caught=$null
+                $output=[System.Collections.Generic.List[object]]::new()
+                try {
+                    Invoke-PgProcess -Operation 'PG_BOOTSTRAP' -File 'fixture.exe' -Arguments @($argMarker) -InputText $stdinMarker *>&1 | ForEach-Object { $output.Add($_) }
+                } catch { $caught=$_ }
+                if ($null -eq $caught -or $caught.Exception.Message -cne $case.Expected) { throw 'Unexpected diagnostic.' }
+                if ($output.Count -ne 0) { throw 'Unexpected normal output.' }
+                $expectedTrace=@{ Start=1; StartSuccess=1; StartFailure=0; Write=1; WriteFailure=0; Close=1; Wait=1; Stdout=1; Stderr=1; Dispose=1; DisposeFailure=1 }
+                if ($case.Name -ceq 'LAUNCH_DISPOSE') {
+                    $expectedTrace.StartSuccess=0; $expectedTrace.StartFailure=1
+                    $expectedTrace.Write=0; $expectedTrace.Close=0; $expectedTrace.Wait=0; $expectedTrace.Stdout=0; $expectedTrace.Stderr=0
+                } elseif ($case.Name -cin @('EXECUTION','EXECUTION_DISPOSE')) {
+                    $expectedTrace.WriteFailure=1; $expectedTrace.Close=0; $expectedTrace.Wait=0; $expectedTrace.Stdout=0; $expectedTrace.Stderr=0
+                    if ($case.Name -ceq 'EXECUTION') { $expectedTrace.DisposeFailure=0 }
+                }
+                foreach ($key in $expectedTrace.Keys) {
+                    if ($script:trace[$key] -ne $expectedTrace[$key]) { throw 'Unexpected simulated path.' }
+                }
+                $rendered=($caught | Format-List * -Force | Out-String)+($output | Out-String)
+                foreach ($marker in @($script:primarySecret,$script:cleanupSecret,$script:stdoutMarker,$script:stderrMarker,$argMarker,$stdinMarker)) {
+                    if ($rendered.Contains($marker)) { throw 'Fixture disclosure detected.' }
+                }
+                Write-Output ($case.Name+': simulated assertions passed.')
+            }
+        } catch { throw }
+    } $source
     Write-Host 'Targeted subprocess diagnostic fixtures passed.'
     return
 }

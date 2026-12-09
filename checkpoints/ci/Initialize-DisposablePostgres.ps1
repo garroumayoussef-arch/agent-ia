@@ -15,6 +15,9 @@ function Invoke-PgProcess {
     if ($Operation -cnotin @('PG_UID','PG_GID','PG_INSPECT','PG_BOOTSTRAP','PG_PHP_VERSION','PG_PDO_VERIFY')) { throw 'Disposable PostgreSQL invalid operation identifier.' }
     $process = $null
     $phase = 'LAUNCH'
+    $output = $null
+    $diagnostic = $null
+    $cleanupFailed = $false
     try {
         $info = [Diagnostics.ProcessStartInfo]::new()
         $info.FileName=$File; $info.UseShellExecute=$false
@@ -31,18 +34,23 @@ function Invoke-PgProcess {
             $phase = 'NONZERO'
             throw 'nonzero exit'
         }
-        return $output
     } catch {
         if ($phase -ceq 'NONZERO') {
-            throw "Disposable PostgreSQL operation=$Operation category=NONZERO exit=$code; raw details withheld."
+            $diagnostic = "Disposable PostgreSQL operation=$Operation category=NONZERO exit=$code; raw details withheld."
+        } elseif ($phase -ceq 'LAUNCH') {
+            $diagnostic = "Disposable PostgreSQL operation=$Operation category=LAUNCH; raw details withheld."
+        } else {
+            $diagnostic = "Disposable PostgreSQL operation=$Operation category=EXECUTION; raw details withheld."
         }
-        if ($phase -ceq 'LAUNCH') {
-            throw "Disposable PostgreSQL operation=$Operation category=LAUNCH; raw details withheld."
-        }
-        throw "Disposable PostgreSQL operation=$Operation category=EXECUTION; raw details withheld."
     } finally {
-        if ($null -ne $process) { try { $process.Dispose() } catch { throw 'Disposable PostgreSQL process cleanup failed; raw details withheld.' } }
+        if ($null -ne $process) { try { $process.Dispose() } catch { $cleanupFailed = $true } }
     }
+    if ($null -ne $diagnostic) {
+        if ($cleanupFailed) { throw "$diagnostic Cleanup failed; raw details withheld." }
+        throw $diagnostic
+    }
+    if ($cleanupFailed) { throw 'Disposable PostgreSQL process cleanup failed; raw details withheld.' }
+    return $output
 }
 Require-Pg ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') 'Only GitHub-hosted disposable runners are permitted.'
 Require-Pg ($env:CHECKPOINT_PG_SERVICE_ID -cmatch '^[0-9a-f]{12,64}$') 'Missing disposable service container identity.'
